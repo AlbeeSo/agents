@@ -43,6 +43,12 @@ const (
 	TolerationVirtualKubeletProviderValue = "alibabacloud"
 	TolerationNodeNotReadyKey             = "node.kubernetes.io/not-ready"
 	TolerationNodeUnreachableKey          = "node.kubernetes.io/unreachable"
+
+	PodAnnotationResourceName      = "alibabacloud.com/user-resource-name"
+	PodAnnotationResourceNamespace = "alibabacloud.com/user-resource-namespace"
+	PodAnnotationResourceUID       = "alibabacloud.com/user-resource-uid"
+
+	CommitAnnotationModeKey = "agents.kruise.io/commit-mode"
 )
 
 func InjectResumedPod(box *agentsv1alpha1.Sandbox, pod *corev1.Pod) {
@@ -143,4 +149,8 @@ func ParseDuration(s string) (time.Duration, error) {
 
 	// otherwise, it is handed over to the standard library for parsing (supporting h/m/s/ms/µs/ns).
 	return time.ParseDuration(s)
+}
+
+func IsACSSuperPod(pod *corev1.Pod) bool {
+	return pod.Annotations[PodAnnotationResourceName] != "" && pod.Annotations[PodAnnotationResourceNamespace] != "" && pod.Annotations[PodAnnotationResourceUID] != ""
 }

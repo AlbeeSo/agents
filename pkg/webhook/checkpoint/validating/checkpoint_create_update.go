@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"reflect"
 
+	"github.com/openkruise/agents/pkg/discovery"
+	"github.com/openkruise/agents/pkg/features"
 	"github.com/openkruise/agents/pkg/utils"
+	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	admissionv1 "k8s.io/api/admission/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -18,6 +21,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+)
+
+var (
+	controllerKind = agentsv1alpha1.SchemeGroupVersion.WithKind("Checkpoint")
 )
 
 type CheckpointValidatingHandler struct {
@@ -32,6 +39,9 @@ func (h *CheckpointValidatingHandler) Path() string {
 }
 
 func (h *CheckpointValidatingHandler) Enabled() bool {
+	if !utilfeature.DefaultFeatureGate.Enabled(features.CheckpointGate) || !discovery.DiscoverGVK(controllerKind) {
+		return false
+	}
 	return true
 }
 

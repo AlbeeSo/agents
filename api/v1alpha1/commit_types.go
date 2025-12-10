@@ -117,7 +117,9 @@ type Commit struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   CommitSpec   `json:"spec,omitempty"`
+	Spec CommitSpec `json:"spec,omitempty"`
+
+	// +kubebuilder:default:={phase: Pending}
 	Status CommitStatus `json:"status,omitempty"`
 }
 

@@ -7,7 +7,10 @@ import (
 	"net/http"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/discovery"
+	"github.com/openkruise/agents/pkg/features"
 	"github.com/openkruise/agents/pkg/utils"
+	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	"github.com/openkruise/agents/pkg/webhook/types"
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +18,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+)
+
+var (
+	controllerKind = agentsv1alpha1.SchemeGroupVersion.WithKind("Sandbox")
 )
 
 // PodBypassSandboxHandler 用于实现 ACS Sandbox 旁路语法糖。考虑到未来扩展可能性不大，先避免过度设计，直接在 Handle 方法中实现功能。
@@ -30,6 +37,9 @@ func (h *PodBypassSandboxHandler) Path() string {
 }
 
 func (h *PodBypassSandboxHandler) Enabled() bool {
+	if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxGate) || !discovery.DiscoverGVK(controllerKind) {
+		return false
+	}
 	return true
 }
 

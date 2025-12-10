@@ -12,6 +12,7 @@ require (
 	github.com/cncf/xds/go v0.0.0-20250501225837-2ac532fd4443
 	github.com/container-storage-interface/spec v1.9.0
 	github.com/distribution/reference v0.6.0
+	github.com/docker/go-units v0.5.0
 	github.com/envoyproxy/envoy v1.37.1
 	github.com/envoyproxy/go-control-plane/envoy v1.36.0
 	github.com/go-logr/logr v1.4.3
@@ -38,6 +39,7 @@ require (
 	k8s.io/client-go v1.5.2
 	k8s.io/code-generator v0.35.0
 	k8s.io/component-base v0.35.0
+	k8s.io/cri-api v0.35.0
 	k8s.io/klog/v2 v2.130.1
 	k8s.io/kube-openapi v0.0.0-20250910181357-589584f1c912
 	k8s.io/kubernetes v1.35.0

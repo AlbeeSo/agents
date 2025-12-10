@@ -25,6 +25,9 @@ const (
 	IndexNameForPodName = "spec.podName"
 )
 
+var (
+	commitControllerKind = agentsv1alpha1.SchemeGroupVersion.WithKind("Commit")
+)
 var PodNameIndexFunc = func(obj client.Object) []string {
 	commit := obj.(*agentsv1alpha1.Commit)
 	return []string{commit.Spec.PodName}

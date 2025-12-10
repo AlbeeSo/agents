@@ -25,6 +25,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/discovery"
+	"github.com/openkruise/agents/pkg/features"
+	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 )
 
 const (
@@ -32,7 +35,8 @@ const (
 )
 
 var (
-	registerOnce sync.Once
+	registerOnce          sync.Once
+	sandboxControllerKind = agentsv1alpha1.GroupVersion.WithKind("Sandbox")
 )
 
 var OwnerIndexFunc = func(obj client.Object) []string {
@@ -47,12 +51,16 @@ func RegisterFieldIndexes(c cache.Cache) error {
 	var err error
 	registerOnce.Do(func() {
 		// sandbox ownerReference
-		if err = c.IndexField(context.TODO(), &agentsv1alpha1.Sandbox{}, IndexNameForOwnerRefUID, OwnerIndexFunc); err != nil {
-			return
+		if utilfeature.DefaultFeatureGate.Enabled(features.SandboxGate) && discovery.DiscoverGVK(sandboxControllerKind) {
+			if err = c.IndexField(context.TODO(), &agentsv1alpha1.Sandbox{}, IndexNameForOwnerRefUID, OwnerIndexFunc); err != nil {
+				return
+			}
 		}
 		// inner code, commit
-		if err = c.IndexField(context.TODO(), &agentsv1alpha1.Commit{}, IndexNameForPodName, PodNameIndexFunc); err != nil {
-			return
+		if utilfeature.DefaultFeatureGate.Enabled(features.CommitGate) && discovery.DiscoverGVK(commitControllerKind) {
+			if err = c.IndexField(context.TODO(), &agentsv1alpha1.Commit{}, IndexNameForPodName, PodNameIndexFunc); err != nil {
+				return
+			}
 		}
 	})
 	return err

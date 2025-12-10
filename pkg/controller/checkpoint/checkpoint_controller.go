@@ -40,11 +40,15 @@ import (
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/controller/checkpoint/core"
+	"github.com/openkruise/agents/pkg/discovery"
+	"github.com/openkruise/agents/pkg/features"
 	"github.com/openkruise/agents/pkg/utils"
+	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 )
 
 var (
 	concurrentReconciles = 30
+	controllerKind       = agentsv1alpha1.SchemeGroupVersion.WithKind("Checkpoint")
 )
 
 func init() {
@@ -60,6 +64,9 @@ type CheckpointReconciler struct {
 }
 
 func Add(mgr manager.Manager) error {
+	if !utilfeature.DefaultFeatureGate.Enabled(features.CheckpointGate) || !discovery.DiscoverGVK(controllerKind) {
+		return nil
+	}
 	reconciler := &CheckpointReconciler{
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),

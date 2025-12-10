@@ -124,6 +124,5 @@ func extractImageMetrics(msg string) (size int64, usage int64) {
 			usage = u
 		}
 	}
-
 	return
 }
