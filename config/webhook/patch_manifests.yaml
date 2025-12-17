@@ -10,6 +10,17 @@ webhooks:
       service:
         name: sandbox-controller-manager-webhook-service
         namespace: sandbox-system
+  - name: mbypass-sbx.kb.io
+    clientConfig:
+      service:
+        name: sandbox-controller-manager-webhook-service
+        namespace: sandbox-system
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            - sandbox-system
   - name: md-sbt.kb.io
     clientConfig:
       service:
@@ -24,6 +35,11 @@ metadata:
     "template": ""
 webhooks:
   - name: v-sbs.kb.io
+    clientConfig:
+      service:
+        name: sandbox-controller-manager-webhook-service
+        namespace: sandbox-system
+  - name: v-checkpoint.kb.io
     clientConfig:
       service:
         name: sandbox-controller-manager-webhook-service

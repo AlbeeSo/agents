@@ -50,6 +50,10 @@ func RegisterFieldIndexes(c cache.Cache) error {
 		if err = c.IndexField(context.TODO(), &agentsv1alpha1.Sandbox{}, IndexNameForOwnerRefUID, OwnerIndexFunc); err != nil {
 			return
 		}
+		// inner code, commit
+		if err = c.IndexField(context.TODO(), &agentsv1alpha1.Commit{}, IndexNameForPodName, PodNameIndexFunc); err != nil {
+			return
+		}
 	})
 	return err
 }

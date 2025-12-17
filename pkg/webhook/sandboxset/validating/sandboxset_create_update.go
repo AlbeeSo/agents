@@ -36,6 +36,7 @@ import (
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	webhookutils "github.com/openkruise/agents/pkg/webhook/utils"
+	"github.com/openkruise/agents/pkg/webhook/utils/extravalidation"
 )
 
 type SandboxSetValidatingHandler struct {
@@ -104,6 +105,10 @@ func validateSandboxSetSpec(spec agentsv1alpha1.SandboxSetSpec, fldPath *field.P
 	if spec.EmbeddedSandboxTemplate.Template != nil {
 		errList = append(errList, validateLabelsAndAnnotations(spec.Template.ObjectMeta, fldPath.Child("template"))...)
 		errList = append(errList, validateSandboxSetPodTemplateSpec(spec, fldPath)...)
+	}
+	// inner code
+	for _, validator := range extravalidation.GetExtraPodTemplateValidators() {
+		errList = append(errList, validator(*spec.Template, fldPath.Child("template"))...)
 	}
 
 	if _, err := intstrutil.GetScaledValueFromIntOrPercent(

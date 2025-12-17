@@ -403,7 +403,7 @@ func calculateStatus(args core.EnsureFuncArgs) (*agentsv1alpha1.SandboxStatus, b
 }
 
 func updateStatusIfPodCompleted(pod *corev1.Pod, newStatus *agentsv1alpha1.SandboxStatus) {
-	if pod == nil || !pod.DeletionTimestamp.IsZero() {
+	if pod == nil || !pod.DeletionTimestamp.IsZero() || utils.NeedsBypassSandbox(pod) {
 		return
 	}
 	if pod.Status.Phase == corev1.PodSucceeded {

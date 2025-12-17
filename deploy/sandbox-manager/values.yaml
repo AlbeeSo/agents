@@ -1,0 +1,109 @@
+# This is a YAML-formatted file.
+# Declare variables to be passed into your templates.
+
+# This will set the replicaset count more information can be found here: https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/
+sandboxManager:
+  replicaCount: 3
+  # namespace to deploy sandbox Pods / VMs
+  namespace: default
+
+  e2b:
+    domain: "e2b-zjk.ultramarines.cn"
+    enableAuth: true
+    adminApiKey: "admin-987654321"
+
+  controller:
+    repository: registry-cn-hangzhou.ack.aliyuncs.com/dev/ack-sandbox-manager
+    tag: fix_non-root_499639a_202512060807
+    pullPolicy: IfNotPresent
+    logLevel: 5 # set to 5 to see debug logs, set to 7 to see proxy logs
+    infra: sandbox-cr
+    resources:
+      limits:
+        cpu: "2"
+        memory: 4Gi
+      requests:
+        cpu: "2"
+        memory: 4Gi
+    hostNetwork: false
+
+  proxy:
+    repository: registry-cn-hangzhou.ack.aliyuncs.com/acs/envoy
+    pullPolicy: IfNotPresent
+    tag: "v1.33-sandbox-manager"
+    resources:
+      limits:
+        cpu: "2"
+        memory: 4Gi
+      requests:
+        cpu: "2"
+        memory: 4Gi
+
+  service:
+    type: ClusterIP
+    port: 7788
+
+  # This block is for setting up the ingress for more information can be found here: https://kubernetes.io/docs/concepts/services-networking/ingress/
+  ingress:
+    className: nginx
+    annotations: { }
+    certSecretName: sandbox-manager-tls
+
+# This is for the secrets for pulling an image from a private repository more information can be found here: https://kubernetes.io/docs/tasks/configure-pod-container/pull-image-private-registry/
+imagePullSecrets: { }
+# This is to override the chart name.
+nameOverride: ""
+fullnameOverride: ""
+
+# This section builds out the service account more information can be found here: https://kubernetes.io/docs/concepts/security/service-accounts/
+serviceAccount:
+  # Automatically mount a ServiceAccount's API credentials?
+  automount: true
+  # Annotations to add to the service account
+  annotations: { }
+  # The name of the service account to use.
+  # If not set and create is true, a name is generated using the fullname template
+  name: ""
+
+# This is for setting Kubernetes Annotations to a Pod.
+# For more information checkout: https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/
+podAnnotations: { }
+# This is for setting Kubernetes Labels to a Pod.
+# For more information checkout: https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/
+podLabels: { }
+#  alibabacloud.com/acs: 'true'
+#  alibabacloud.com/compute-class: general-purpose
+#  alibabacloud.com/compute-qos: default
+
+podSecurityContext:
+  fsGroup: 2000
+  allowPrivilegeEscalation: false
+  seccompProfile:
+    type: RuntimeDefault
+
+
+securityContext:
+  capabilities:
+   drop:
+   - ALL
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  runAsNonRoot: true
+  runAsUser: 65532
+
+
+nodeSelector: { }
+
+tolerations: [ ]
+
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: ack-sandbox-manager
+              app.kubernetes.io/instance: ack-sandbox-manager
+              component: sandbox-manager
+          topologyKey: kubernetes.io/hostname

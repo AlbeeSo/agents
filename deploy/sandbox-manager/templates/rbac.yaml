@@ -1,0 +1,76 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "sandbox-manager.serviceAccountName" . }}
+  labels:
+    {{- include "sandbox-manager.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["create", "get", "list", "watch", "patch", "update"]
+  - apiGroups: [ "agents.kruise.io" ]
+    resources: [ "sandboxes", "sandboxsets" ]
+    verbs: [ "get", "list", "watch", "create", "update", "patch", "delete" ]
+  - apiGroups: [ "agents.kruise.io" ]
+    resources: [ "sandboxes/status", "sandboxsets/status" ]
+    verbs: [ "get", "update", "patch" ]
+  - apiGroups: [ "agents.alibabacloud.com" ]
+    resources: [ "sandboxes" ]
+    verbs: [ "get", "list", "watch", "create", "update", "patch", "delete" ]
+  - apiGroups: [ "agents.alibabacloud.com" ]
+    resources: [ "sandboxes/status" ]
+    verbs: [ "get", "update", "patch" ]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "sandbox-manager.serviceAccountName" . }}-secrets
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sandbox-manager.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [ "" ]
+    resources: [ "secrets" ]
+    resourceNames:
+      - e2b-key-store
+    verbs: [ "get", "list", "watch", "update", "patch" ]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "sandbox-manager.serviceAccountName" . }}
+  labels:
+    {{- include "sandbox-manager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "sandbox-manager.serviceAccountName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "sandbox-manager.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "sandbox-manager.serviceAccountName" . }}-secrets
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sandbox-manager.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "sandbox-manager.serviceAccountName" . }}-secrets
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "sandbox-manager.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}

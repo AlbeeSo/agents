@@ -23,5 +23,5 @@ import (
 )
 
 func (r *SandboxReconciler) getControl(_ *corev1.Pod) core.SandboxControl {
-	return r.controls[core.CommonControlName]
+	return r.controls[core.AcsControlName]
 }

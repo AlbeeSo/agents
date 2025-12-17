@@ -36,7 +36,6 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - pods/resize
   - pods/status
   verbs:
   - get
@@ -57,35 +56,7 @@ rules:
   - agents.kruise.io
   resources:
   - checkpoints
-  - sandboxtemplates
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - agents.kruise.io
-  resources:
-  - sandboxclaims
-  verbs:
-  - delete
-  - get
-  - list
-  - patch
-  - watch
-- apiGroups:
-  - agents.kruise.io
-  resources:
-  - sandboxclaims/status
-  - sandboxes/status
-  - sandboxsets/status
-  - sandboxupdateops/status
-  verbs:
-  - get
-  - patch
-  - update
-- apiGroups:
-  - agents.kruise.io
-  resources:
+  - commits
   - sandboxes
   - sandboxsets
   - sandboxupdateops
@@ -100,10 +71,53 @@ rules:
 - apiGroups:
   - agents.kruise.io
   resources:
+  - checkpoints/finalizers
+  - commits/finalizers
   - sandboxes/finalizers
   - sandboxsets/finalizers
   verbs:
   - update
+- apiGroups:
+  - agents.kruise.io
+  resources:
+  - checkpoints/status
+  - commits/status
+  - sandboxclaims/status
+  - sandboxes/status
+  - sandboxsets/status
+  - sandboxupdateops/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - agents.kruise.io
+  resources:
+  - sandboxclaims
+  verbs:
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - agents.kruise.io
+  resources:
+  - sandboxtemplates
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
