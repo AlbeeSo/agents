@@ -45,6 +45,13 @@ const (
 	// EnvCommitName is the environment variable name for the commit cr name
 	EnvCommitName = "COMMIT_NAME"
 
+	// EnvCommitPodName is the environment variable name for the commit pod name
+	EnvCommitPodName = "COMMIT_POD_NAME"
+	// EnvCommitPodNamespace is the environment variable name for the commit pod namespace
+	EnvCommitPodNamespace = "COMMIT_POD_NAMESPACE"
+	// EnvCommitPodUID is the environment variable name for the commit pod uid
+	EnvCommitPodUID = "COMMIT_POD_UID"
+
 	// EnvAgentJobActionKey is the environment variable name for the commit job action. such as COMMIT
 	EnvAgentJobActionKey = "ACTION"
 	// EnvAgentJobActionCommit is the environment variable value for the commit job action.
@@ -109,6 +116,20 @@ func (rc *EnvConfig) AgentJobImagePullSecrets() []v1.LocalObjectReference {
 	return refs
 }
 
+// get pod name
+func (rc *EnvConfig) CommitPodName() string {
+	return os.Getenv(EnvCommitPodName)
+}
+
+// get pod namespace
+func (rc *EnvConfig) CommitPodNamespace() string {
+	return os.Getenv(EnvCommitPodNamespace)
+}
+
+// get pod uid
+func (rc *EnvConfig) CommitPodUID() string {
+	return os.Getenv(EnvCommitPodUID)
+}
 func Config() *EnvConfig {
 	return &EnvConfig{}
 }

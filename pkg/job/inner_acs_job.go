@@ -53,23 +53,23 @@ func kubeletSockPath() string {
 // inner code for acs super
 func doInnerCommit(ctx context.Context, containerID, containerName, image string) (exitCode int) {
 	start := time.Now()
-	klog.InfoS(fmt.Sprintf("Start to commit container %s/%s to image %s", containerName, containerID, image))
-	// 1. commit
-	if err := NerdctlExec(ctx, WithArgs("remote", "commit", containerID, image)); err != nil {
-		klog.ErrorS(err, "Commit Failed", "containerID", containerID, "image", image)
-		return ExitCodeCommitFailed
-	}
-	klog.InfoS("Commit Success", "elapse", time.Since(start))
-	//  get sandbox,nerctl inspect $containerID
 	sandboxID, err := GetSandboxID(containerID)
 	if err != nil {
 		klog.ErrorS(err, "get sandboxID failed")
 		return ExitCodeGetSandboxIDFailed
 	}
+	klog.InfoS(fmt.Sprintf("Start to commit sandbox %s container %s/%s to image %s", sandboxID, containerName, containerID, image))
+	// 1. commit
+	if err := NerdctlExec(ctx, WithArgs("commit", "-s", sandboxID, containerID, image)); err != nil {
+		klog.ErrorS(err, "Commit Failed", "containerID", containerID, "image", image)
+		return ExitCodeCommitFailed
+	}
+	klog.InfoS("Commit Success", "elapse", time.Since(start))
+
 	klog.InfoS("Get SandboxID", "sandboxID", sandboxID)
 	// get size
 	stdoutBuf := &bytes.Buffer{}
-	err = NerdctlExec(ctx, WithArgs("remote", "images", "-s", sandboxID, "--format", "json"), WithStdout(stdoutBuf))
+	err = NerdctlExec(ctx, WithArgs("images", "-s", sandboxID, "--format", "json"), WithStdout(stdoutBuf))
 	if err != nil {
 		klog.ErrorS(err, "get image size failed")
 		return ExitCodeGetImageSizeFailed
@@ -83,7 +83,7 @@ func doInnerCommit(ctx context.Context, containerID, containerName, image string
 	// 2. push
 	klog.InfoS(fmt.Sprintf("Start to push image %s", image))
 	start = time.Now()
-	if err = NerdctlExec(ctx, WithArgs("remote", "push", "-s", sandboxID, image)); err != nil {
+	if err = NerdctlExec(ctx, WithArgs("push", "-s", sandboxID, image)); err != nil {
 		klog.ErrorS(err, "Push Failed", "containerID", containerID, "image", image)
 		return ExitCodePushFailed
 	}

@@ -92,6 +92,18 @@ func (g *JobGenerator) commitEnvs() []v1.EnvVar {
 			Name:  EnvAgentJobMode,
 			Value: Config().JobMode(),
 		},
+		{
+			Name:  EnvCommitPodName,
+			Value: g.Commit.Spec.PodName,
+		},
+		{
+			Name:  EnvCommitPodNamespace,
+			Value: g.Pod.Namespace,
+		},
+		{
+			Name:  EnvCommitPodUID,
+			Value: string(g.Pod.UID),
+		},
 	}
 	return envs
 }

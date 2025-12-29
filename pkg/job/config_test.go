@@ -98,6 +98,18 @@ func TestEnvConfig_CommitNamespace(t *testing.T) {
 	if config.CommitNamespace() != "" {
 		t.Errorf("Expected empty string, got '%s'", config.CommitNamespace())
 	}
+	os.Setenv(EnvCommitPodName, "test-pod-name")
+	if config.CommitPodName() != "test-pod-name" {
+		t.Errorf("Expected 'test-pod-name', got '%s'", config.CommitPodName())
+	}
+	os.Setenv(EnvCommitPodNamespace, "test-pod-namespace")
+	if config.CommitPodNamespace() != "test-pod-namespace" {
+		t.Errorf("Expected 'test-pod-namespace', got '%s'", config.CommitPodNamespace())
+	}
+	os.Setenv(EnvCommitPodUID, "test-pod-uid")
+	if config.CommitPodUID() != "test-pod-uid" {
+		t.Errorf("Expected 'test-pod-uid', got '%s'", config.CommitPodUID())
+	}
 }
 
 func TestEnvConfig_CommitName(t *testing.T) {
