@@ -26,6 +26,7 @@ const (
 	PodAnnotationSourcePodUID          = "ops.alibabacloud.com/source-pod-uid"
 	PodAnnotationDeleteOnPaused        = "ops.alibabacloud.com/auto-delete-on-paused"
 	PodAnnotationRecoverFromInstanceID = "ops.alibabacloud.com/recover-from-instance-id"
+	PodAnnotationSandboxPersistentContent = "ops.alibabacloud.com/sandbox-persistent-contents"
 
 	PodConditionContainersPaused  = "ContainersPaused"
 	PodConditionContainersResumed = "ContainersResumed"

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/sandbox-manager/consts"
@@ -316,6 +317,10 @@ func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox,
 	}
 	pod.Annotations[utils.PodAnnotationCreatedBy] = utils.CreatedBySandbox
 	pod.Annotations[utils.PodAnnotationEnablePaused] = utils.True
+	if len(box.Spec.PersistentContents) > 0 {
+		contents := strings.Join(box.Spec.PersistentContents, ",")
+		pod.Annotations[utils.PodAnnotationSandboxPersistentContent] = contents
+	}
 	if pod.Labels == nil {
 		pod.Labels = map[string]string{}
 	}
