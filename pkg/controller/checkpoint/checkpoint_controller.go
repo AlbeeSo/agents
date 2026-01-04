@@ -118,7 +118,7 @@ func (r *CheckpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	// add finalizer
 	if checkpoint.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(checkpoint, agentsv1alpha1.CheckpointFinalizer) {
-		err = utils.PatchFinalizer(r.Client, checkpoint, utils.AddFinalizerOpType, agentsv1alpha1.CheckpointFinalizer)
+		_, err = utils.PatchFinalizer(ctx, r.Client, checkpoint, utils.AddFinalizerOpType, agentsv1alpha1.CheckpointFinalizer)
 		if err != nil {
 			klog.ErrorS(err, "update checkpoint finalizer failed", "checkpoint", klog.KObj(checkpoint))
 			return reconcile.Result{}, err

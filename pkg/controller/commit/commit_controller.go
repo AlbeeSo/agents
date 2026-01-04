@@ -143,7 +143,7 @@ func (r *CommitReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	}
 	// add finalizer
 	if commit.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(commit, agentsv1alpha1.CommitFinalizer) && (commit.Status.Phase != agentsv1alpha1.CommitSucceeded && commit.Status.Phase != agentsv1alpha1.CommitFailed) {
-		err = utils.PatchFinalizer(r.Client, commit, utils.AddFinalizerOpType, agentsv1alpha1.CommitFinalizer)
+		_, err = utils.PatchFinalizer(ctx, r.Client, commit, utils.AddFinalizerOpType, agentsv1alpha1.CommitFinalizer)
 		if err != nil {
 			return reconcile.Result{}, err
 		}
@@ -189,7 +189,7 @@ func (r *CommitReconciler) handleCommitDelete(ctx context.Context, args *core.En
 	klog.V(3).InfoS("handleCommitDelete", "commit", klog.KObj(commit), "commitID", commit.Status.CommitID, "uid", commit.UID)
 	if commit.Status.CommitID == "" {
 		klog.InfoS("Commit has no commitID, just remove finalizer", "commit", klog.KObj(commit))
-		err := utils.PatchFinalizer(r.Client, commit, utils.RemoveFinalizerOpType, agentsv1alpha1.CommitFinalizer)
+		_, err := utils.PatchFinalizer(ctx, r.Client, commit, utils.RemoveFinalizerOpType, agentsv1alpha1.CommitFinalizer)
 		if err != nil {
 			klog.ErrorS(err, "Failed to remove finalizer", "commit", klog.KObj(commit))
 			return ctrl.Result{}, err

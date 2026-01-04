@@ -27,13 +27,13 @@ func TestDoCommit(t *testing.T) {
 
 	ctx := context.Background()
 	exitCode := DoCommit(ctx)
-	
+
 	// Since the inner commit will fail due to non-existent container,
 	// we expect a non-zero exit code
 	if exitCode == -1 {
 		t.Errorf("Expected non -1 exit code for inner mode, got -1 which indicates non-inner mode execution")
 	}
-	
+
 	// Test with non-inner mode
 	os.Setenv(EnvAgentJobMode, "common")
 	exitCode = DoCommit(ctx)

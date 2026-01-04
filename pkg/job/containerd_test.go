@@ -7,11 +7,11 @@ import (
 
 func TestParseEndpoint(t *testing.T) {
 	tests := []struct {
-		name        string
-		endpoint    string
+		name             string
+		endpoint         string
 		expectedProtocol string
-		expectedAddr string
-		expectError bool
+		expectedAddr     string
+		expectError      bool
 	}{
 		{
 			name:             "valid unix socket",
@@ -185,7 +185,7 @@ func TestParseEndpointWithFallbackProtocol(t *testing.T) {
 		{
 			name:             "malformed url gets fixed with fallback",
 			endpoint:         "://invalid-url",
-			expectedProtocol: "unix",  // Will be converted to unix://://invalid-url
+			expectedProtocol: "unix", // Will be converted to unix://://invalid-url
 			expectedAddr:     "//invalid-url",
 			expectError:      false,
 		},
@@ -224,7 +224,7 @@ func TestNewCRIClient(t *testing.T) {
 			client.Close()
 		}
 	}
-	
+
 	if client != nil {
 		t.Errorf("Expected nil client when connection fails, got %v", client)
 	}

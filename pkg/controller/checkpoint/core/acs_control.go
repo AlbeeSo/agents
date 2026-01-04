@@ -120,7 +120,7 @@ func (r *acsControl) EnsureCheckpointPhaseTerminating(ctx context.Context, args 
 	var requeueAfter time.Duration
 	// checkpointId 不存在
 	if checkpoint.Status.CheckpointId == "" {
-		err := utils.PatchFinalizer(r.Client, checkpoint, utils.RemoveFinalizerOpType, agentsv1alpha1.CheckpointFinalizer)
+		_, err := utils.PatchFinalizer(ctx, r.Client, checkpoint, utils.RemoveFinalizerOpType, agentsv1alpha1.CheckpointFinalizer)
 		if err != nil {
 			klog.ErrorS(err, "remove checkpoint finalizer failed", "checkpoint", klog.KObj(checkpoint))
 			return requeueAfter, err
@@ -140,7 +140,7 @@ func (r *acsControl) EnsureCheckpointPhaseTerminating(ctx context.Context, args 
 	}
 
 	klog.InfoS("DeleteCheckpoint success", "checkpoint", klog.KObj(checkpoint))
-	err = utils.PatchFinalizer(r.Client, checkpoint, utils.RemoveFinalizerOpType, agentsv1alpha1.CheckpointFinalizer)
+	_, err = utils.PatchFinalizer(ctx, r.Client, checkpoint, utils.RemoveFinalizerOpType, agentsv1alpha1.CheckpointFinalizer)
 	if err != nil {
 		klog.ErrorS(err, "remove checkpoint finalizer failed", "checkpoint", klog.KObj(checkpoint))
 		return requeueAfter, err

@@ -40,9 +40,9 @@ import (
 
 // mockCommitControl implements the CommitControl interface for testing
 type mockCommitControl struct {
-	ensureCommitRunningFunc  func(ctx context.Context, args *core.EnsureFuncArgs) (time.Duration, error)
-	ensureCommitUpdatedFunc  func(ctx context.Context, args *core.EnsureFuncArgs) (time.Duration, error)
-	ensureCommitDeletedFunc  func(ctx context.Context, args *core.EnsureFuncArgs) (time.Duration, error)
+	ensureCommitRunningFunc func(ctx context.Context, args *core.EnsureFuncArgs) (time.Duration, error)
+	ensureCommitUpdatedFunc func(ctx context.Context, args *core.EnsureFuncArgs) (time.Duration, error)
+	ensureCommitDeletedFunc func(ctx context.Context, args *core.EnsureFuncArgs) (time.Duration, error)
 }
 
 func (m *mockCommitControl) EnsureCommitRunning(ctx context.Context, args *core.EnsureFuncArgs) (time.Duration, error) {
@@ -165,7 +165,7 @@ func TestReconcile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			clientBuilder := fake.NewClientBuilder().WithScheme(scheme)
-			
+
 			// Only add commit if it doesn't have a deletion timestamp or has finalizers
 			if tt.commit != nil {
 				// Create a copy without deletion timestamp for initial creation
@@ -179,9 +179,9 @@ func TestReconcile(t *testing.T) {
 			if tt.pod != nil {
 				clientBuilder = clientBuilder.WithObjects(tt.pod)
 			}
-			
+
 			fakeClient := clientBuilder.Build()
-			
+
 			if tt.setupClient != nil {
 				tt.setupClient(fakeClient)
 			}
@@ -203,11 +203,11 @@ func TestReconcile(t *testing.T) {
 			}
 
 			result, _ := reconciler.Reconcile(context.Background(), req)
-			
+
 			// Note: The controller may return an error when trying to update status
 			// due to limitations with the fake client. This is expected behavior in tests.
 			// The important thing is that the controller logic executes correctly.
-			
+
 			assert.Equal(t, tt.expectedResult, result)
 		})
 	}
@@ -251,8 +251,8 @@ func TestHandleCommitCreate(t *testing.T) {
 			name: "Pod deleted - commit should fail",
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-pod",
-					Namespace: "default",
+					Name:       "test-pod",
+					Namespace:  "default",
 					Finalizers: []string{"test-finalizer"}, // Add a finalizer to make it valid for fake client
 				},
 				Status: corev1.PodStatus{
@@ -348,7 +348,7 @@ func TestHandleCommitCreate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			clientBuilder := fake.NewClientBuilder().WithScheme(scheme)
-			
+
 			if tt.commit != nil {
 				clientBuilder = clientBuilder.WithObjects(tt.commit)
 			}
@@ -361,9 +361,9 @@ func TestHandleCommitCreate(t *testing.T) {
 				}
 				clientBuilder = clientBuilder.WithObjects(podForCreation)
 			}
-			
+
 			fakeClient := clientBuilder.Build()
-			
+
 			reconciler := &CommitReconciler{
 				Client:   fakeClient,
 				Scheme:   scheme,
@@ -378,11 +378,11 @@ func TestHandleCommitCreate(t *testing.T) {
 			}
 
 			result, _ := reconciler.handleCommitCreate(context.Background(), args, tt.control)
-			
+
 			// Note: The controller may return an error when trying to update status
 			// due to limitations with the fake client. This is expected behavior in tests.
 			// The important thing is that the controller logic executes correctly.
-			
+
 			assert.Equal(t, tt.expectedResult, result)
 		})
 	}
@@ -455,13 +455,13 @@ func TestHandleCommitRunning(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			clientBuilder := fake.NewClientBuilder().WithScheme(scheme)
-			
+
 			if tt.commit != nil {
 				clientBuilder = clientBuilder.WithObjects(tt.commit)
 			}
-			
+
 			fakeClient := clientBuilder.Build()
-			
+
 			reconciler := &CommitReconciler{
 				Client:   fakeClient,
 				Scheme:   scheme,
@@ -475,13 +475,13 @@ func TestHandleCommitRunning(t *testing.T) {
 			}
 
 			result, err := reconciler.handleCommitRunning(context.Background(), args, tt.control)
-			
+
 			if tt.expectedError {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
 			}
-			
+
 			assert.Equal(t, tt.expectedResult, result)
 		})
 	}
@@ -552,7 +552,7 @@ func TestHandleCommitTTL(t *testing.T) {
 					Ttl:           &metav1.Duration{Duration: 1 * time.Hour},
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase:         agentsv1alpha1.CommitSucceeded,
+					Phase:          agentsv1alpha1.CommitSucceeded,
 					CompletionTime: &metav1.Time{Time: time.Now().Add(-30 * time.Minute)},
 				},
 			},
@@ -573,7 +573,7 @@ func TestHandleCommitTTL(t *testing.T) {
 					Ttl:           &metav1.Duration{Duration: 1 * time.Hour},
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase:         agentsv1alpha1.CommitSucceeded,
+					Phase:          agentsv1alpha1.CommitSucceeded,
 					CompletionTime: &metav1.Time{Time: time.Now().Add(-2 * time.Hour)},
 				},
 			},
@@ -585,13 +585,13 @@ func TestHandleCommitTTL(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			clientBuilder := fake.NewClientBuilder().WithScheme(scheme)
-			
+
 			if tt.commit != nil {
 				clientBuilder = clientBuilder.WithObjects(tt.commit)
 			}
-			
+
 			fakeClient := clientBuilder.Build()
-			
+
 			if tt.setupClient != nil {
 				tt.setupClient(fakeClient)
 			}
@@ -609,13 +609,13 @@ func TestHandleCommitTTL(t *testing.T) {
 			}
 
 			result, err := reconciler.handleCommitTTL(context.Background(), args, &mockCommitControl{})
-			
+
 			if tt.expectedError {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
 			}
-			
+
 			if tt.name == "TTL not expired" {
 				// For TTL not expired test, check that requeue happens within a reasonable time window
 				assert.False(t, result.Requeue)
@@ -725,13 +725,13 @@ func TestHandleCommitDelete(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			clientBuilder := fake.NewClientBuilder().WithScheme(scheme)
-			
+
 			if tt.commit != nil {
 				clientBuilder = clientBuilder.WithObjects(tt.commit)
 			}
-			
+
 			fakeClient := clientBuilder.Build()
-			
+
 			reconciler := &CommitReconciler{
 				Client:   fakeClient,
 				Scheme:   scheme,
@@ -745,13 +745,13 @@ func TestHandleCommitDelete(t *testing.T) {
 			}
 
 			result, err := reconciler.handleCommitDelete(context.Background(), args, tt.control)
-			
+
 			if tt.expectedError {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
 			}
-			
+
 			assert.Equal(t, tt.expectedResult, result)
 		})
 	}
@@ -785,21 +785,21 @@ func TestUpdateCommitStatus(t *testing.T) {
 	newStatus := agentsv1alpha1.CommitStatus{
 		Phase: agentsv1alpha1.CommitRunning,
 	}
-	
+
 	err := reconciler.updateCommitStatus(context.Background(), newStatus, commit)
 	// We expect this to potentially fail due to the fake client limitations
 	// The important thing is that the function doesn't panic and handles errors properly
-	
+
 	// Test with an already existing commit in the client with updated status
 	commitWithNewStatus := commit.DeepCopy()
 	commitWithNewStatus.Status.Phase = agentsv1alpha1.CommitRunning
-	
+
 	// Just test that the function can be called without error for a commit that has the same status (no update needed)
 	// This should return early due to reflect.DeepEqual
 	sameStatus := agentsv1alpha1.CommitStatus{
 		Phase: agentsv1alpha1.CommitPending, // same as original
 	}
-	
+
 	err = reconciler.updateCommitStatus(context.Background(), sameStatus, commit)
 	// This should not cause an error even if the commit is not found in the status subresource
 	// The important thing is that it doesn't panic
@@ -936,16 +936,16 @@ func TestFinalizerLogic(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			clientBuilder := fake.NewClientBuilder().WithScheme(scheme)
-			
+
 			if tt.commit != nil {
 				clientBuilder = clientBuilder.WithObjects(tt.commit)
 			}
 			if tt.pod != nil {
 				clientBuilder = clientBuilder.WithObjects(tt.pod)
 			}
-			
+
 			fakeClient := clientBuilder.Build()
-			
+
 			reconciler := &CommitReconciler{
 				Client:   fakeClient,
 				Scheme:   scheme,
@@ -963,15 +963,15 @@ func TestFinalizerLogic(t *testing.T) {
 			}
 
 			result, err := reconciler.Reconcile(context.Background(), req)
-			
+
 			if tt.expectedError != nil {
 				assert.EqualError(t, err, tt.expectedError.Error())
 			} else {
 				assert.NoError(t, err)
 			}
-			
+
 			assert.Equal(t, tt.expectedResult, result)
-			
+
 			// Check if finalizer was added correctly
 			updatedCommit := &agentsv1alpha1.Commit{}
 			err = fakeClient.Get(context.Background(), client.ObjectKey{
@@ -979,9 +979,9 @@ func TestFinalizerLogic(t *testing.T) {
 				Name:      "test-commit",
 			}, updatedCommit)
 			assert.NoError(t, err)
-			
+
 			hasFinalizer := controllerutil.ContainsFinalizer(updatedCommit, agentsv1alpha1.CommitFinalizer)
-			if tt.commit.Status.Phase == agentsv1alpha1.CommitPending || 
+			if tt.commit.Status.Phase == agentsv1alpha1.CommitPending ||
 				tt.commit.Status.Phase == agentsv1alpha1.CommitRunning {
 				if len(tt.commit.Finalizers) == 0 {
 					assert.True(t, hasFinalizer, "Finalizer should be added for pending/running commits without finalizer")

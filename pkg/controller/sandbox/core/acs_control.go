@@ -8,10 +8,12 @@ import (
 	"github.com/openkruise/agents/pkg/sandbox-manager/consts"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/configuration"
+	"github.com/openkruise/agents/pkg/utils/inplaceupdate"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,9 +24,20 @@ const AcsControlName = "acs"
 
 type acsControl struct {
 	client.Client
+	recorder             record.EventRecorder
+	inplaceUpdateControl inplaceupdate.InPlaceUpdateControl
 }
 
-func (r *acsControl) EnsureSandboxPhasePending(ctx context.Context, args EnsureFuncArgs) error {
+func NewAcsControl(c client.Client, recorder record.EventRecorder) SandboxControl {
+	control := &acsControl{
+		Client:               c,
+		recorder:             recorder,
+		inplaceUpdateControl: inplaceupdate.InPlaceUpdateControl{Client: c},
+	}
+	return control
+}
+
+func (r *acsControl) EnsureSandboxRunning(ctx context.Context, args EnsureFuncArgs) error {
 	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
 	// 如果 Pod 不存在，首先需要创建 Pod
 	if pod == nil {
@@ -58,7 +71,7 @@ func (r *acsControl) EnsureSandboxPhasePending(ctx context.Context, args EnsureF
 	return nil
 }
 
-func (r *acsControl) EnsureSandboxPhaseRunning(ctx context.Context, args EnsureFuncArgs) error {
+func (r *acsControl) EnsureSandboxUpdated(ctx context.Context, args EnsureFuncArgs) error {
 	pod, _, newStatus := args.Pod, args.Box, args.NewStatus
 	// Running 状态如果 Pod 不在了，应该是异常情况。
 	if pod == nil {
@@ -92,17 +105,32 @@ func (r *acsControl) EnsureSandboxPhaseRunning(ctx context.Context, args EnsureF
 			}
 		}
 	}
+	// inplace update
+	done, err := r.handleInplaceUpdateSandbox(ctx, args)
+	if err != nil {
+		return err
+	} else if !done {
+		return nil
+	}
+
 	pCond := utils.GetPodCondition(&pod.Status, corev1.PodReady)
 	cond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionReady))
 	if pCond != nil && string(pCond.Status) != string(cond.Status) {
 		cond.Status = metav1.ConditionStatus(pCond.Status)
 		cond.LastTransitionTime = pCond.LastTransitionTime
 	}
+	for _, cStatus := range pod.Status.ContainerStatuses {
+		// indicating container startup failure
+		if cond.Status == metav1.ConditionFalse && cStatus.State.Waiting != nil {
+			cond.Reason = agentsv1alpha1.SandboxReadyReasonStartContainerFailed
+			cond.Message = cStatus.State.Waiting.Message
+		}
+	}
 	utils.SetSandboxCondition(newStatus, *cond)
 	return nil
 }
 
-func (r *acsControl) EnsureSandboxPhasePaused(ctx context.Context, args EnsureFuncArgs) error {
+func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArgs) error {
 	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
 	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 	cond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionPaused))
@@ -178,7 +206,7 @@ func (r *acsControl) EnsureSandboxPhasePaused(ctx context.Context, args EnsureFu
 	return nil
 }
 
-func (r *acsControl) EnsureSandboxPhaseResuming(ctx context.Context, args EnsureFuncArgs) error {
+func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncArgs) error {
 	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
 	// 首先创建 Pod
 	var err error
@@ -219,7 +247,7 @@ func (r *acsControl) EnsureSandboxPhaseResuming(ctx context.Context, args Ensure
 	return nil
 }
 
-func (r *acsControl) EnsureSandboxPhaseTerminating(ctx context.Context, args EnsureFuncArgs) error {
+func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFuncArgs) error {
 	pod, box, _ := args.Pod, args.Box, args.NewStatus
 	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 	var err error
@@ -240,7 +268,7 @@ func (r *acsControl) EnsureSandboxPhaseTerminating(ctx context.Context, args Ens
 
 	// 其它阶段，直接删除Pod即可
 	if pod == nil {
-		err = utils.PatchFinalizer(r.Client, box, utils.RemoveFinalizerOpType, utils.SandboxFinalizer)
+		_, err = utils.PatchFinalizer(ctx, r.Client, box, utils.RemoveFinalizerOpType, utils.SandboxFinalizer)
 		if err != nil {
 			fmt.Println(err.Error())
 			logger.Error(err, "update sandbox finalizer failed")
@@ -288,6 +316,11 @@ func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox,
 	}
 	pod.Annotations[utils.PodAnnotationCreatedBy] = utils.CreatedBySandbox
 	pod.Annotations[utils.PodAnnotationEnablePaused] = utils.True
+	if pod.Labels == nil {
+		pod.Labels = map[string]string{}
+	}
+	// todo, when resume, create Pod based on the revision from the paused state.
+	pod.Labels[agentsv1alpha1.PodLabelTemplateHash] = newStatus.UpdateRevision
 	// 当sandbox在resume状态时，需要带上一些额外的annotations
 	if newStatus.Phase == agentsv1alpha1.SandboxResuming {
 		utils.InjectResumedPod(box, pod)
@@ -334,4 +367,74 @@ func isContainPodPausedAnnotations(pod *corev1.Pod) bool {
 		return false
 	}
 	return true
+}
+
+func (r *acsControl) handleInplaceUpdateSandbox(ctx context.Context, args EnsureFuncArgs) (bool, error) {
+	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
+	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
+
+	_, hashWithoutImageAndResource := HashSandbox(box)
+	// old Pod do not include Labels[pod-template-hash] and do not support inplace update.
+	if pod.Labels[agentsv1alpha1.PodLabelTemplateHash] == "" {
+		return true, nil
+		// todo, update inplaceupdate condition
+	} else if box.Annotations[agentsv1alpha1.SandboxHashWithoutImageAndResources] != hashWithoutImageAndResource {
+		logger.Info("sandbox hash-without-image-resources changed, and does not permit in-place upgrades", "old hash",
+			box.Annotations[agentsv1alpha1.SandboxHashWithoutImageAndResources], "new hash", hashWithoutImageAndResource)
+		r.recorder.Eventf(box, corev1.EventTypeWarning, "InplaceUpdateForbidden", "InplaceUpdate only support image, resources")
+		return true, nil
+	}
+	// revision consistent
+	if pod.Labels[agentsv1alpha1.PodLabelTemplateHash] == newStatus.UpdateRevision {
+		// inplace update is incompleted
+		if !inplaceupdate.IsInplaceUpdateCompleted(ctx, pod) {
+			return false, nil
+		}
+		cond := metav1.Condition{
+			Type:               string(agentsv1alpha1.SandboxConditionInplaceUpdate),
+			Status:             metav1.ConditionTrue,
+			Reason:             agentsv1alpha1.SandboxInplaceUpdateReasonSucceeded,
+			LastTransitionTime: metav1.Now(),
+		}
+		utils.SetSandboxCondition(newStatus, cond)
+		return true, nil
+	}
+
+	state, err := inplaceupdate.GetPodInPlaceUpdateState(pod)
+	if err != nil {
+		return false, err
+		// state!=nil indicates that an in-place upgrade has already been performed previously.
+	} else if state != nil {
+		// currently, multiple in-place updates are not supported.
+		logger.Info("currently, multiple in-place updates are not supported")
+		r.recorder.Eventf(box, corev1.EventTypeWarning, "InplaceUpdateForbidden", "currently, multiple in-place updates are not supported")
+		// inplace update is incompleted
+		if !inplaceupdate.IsInplaceUpdateCompleted(ctx, pod) {
+			return false, nil
+		}
+		return true, nil
+	}
+
+	// start inplace update sandbox
+	opts := inplaceupdate.InPlaceUpdateOptions{Pod: pod, Box: box, Revision: newStatus.UpdateRevision}
+	if err = r.inplaceUpdateControl.Update(ctx, opts); err != nil {
+		return false, err
+	}
+	// update sandbox inplace-update
+	cond := metav1.Condition{
+		Type:               string(agentsv1alpha1.SandboxConditionInplaceUpdate),
+		Status:             metav1.ConditionFalse,
+		Reason:             agentsv1alpha1.SandboxInplaceUpdateReasonInplaceUpdating,
+		LastTransitionTime: metav1.Now(),
+	}
+	utils.SetSandboxCondition(newStatus, cond)
+	cond = metav1.Condition{
+		Type:               string(agentsv1alpha1.SandboxConditionReady),
+		Status:             metav1.ConditionFalse,
+		LastTransitionTime: metav1.Now(),
+		Reason:             agentsv1alpha1.SandboxReadyReasonInplaceUpdating,
+		Message:            "inplace update is incompleted",
+	}
+	utils.SetSandboxCondition(newStatus, cond)
+	return false, nil
 }

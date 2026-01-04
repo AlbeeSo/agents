@@ -133,11 +133,11 @@ func (r *acsControl) EnsureCommitDeleted(ctx context.Context, args *EnsureFuncAr
 		return requeueAfter, newErr
 	}
 	klog.InfoS("EnsureCommitDeleted success", "commit", klog.KObj(commit))
-	err := utils.PatchFinalizer(r.Client, commit, utils.RemoveFinalizerOpType, agentsapiv1alpha1.CommitFinalizer)
+	_, err := utils.PatchFinalizer(ctx, r.Client, commit, utils.RemoveFinalizerOpType, agentsapiv1alpha1.CommitFinalizer)
 	if err != nil {
-		klog.ErrorS(err, "remove commit finalizer failed", ")", klog.KObj(commit))
+		klog.ErrorS(err, "remove commit finalizer failed", klog.KObj(commit))
 		return requeueAfter, err
 	}
-	klog.InfoS("remove commit finalizer success", ")", klog.KObj(commit))
+	klog.InfoS("remove commit finalizer success", klog.KObj(commit))
 	return requeueAfter, nil
 }

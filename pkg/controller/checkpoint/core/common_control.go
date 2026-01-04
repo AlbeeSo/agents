@@ -62,7 +62,7 @@ func (r *commonControl) EnsureCheckpointPhaseTerminating(ctx context.Context, ar
 		return requeueAfter, nil
 	}
 
-	err := utils.PatchFinalizer(r.Client, checkpoint, utils.RemoveFinalizerOpType, agentsv1alpha1.CheckpointFinalizer)
+	_, err := utils.PatchFinalizer(ctx, r.Client, checkpoint, utils.RemoveFinalizerOpType, agentsv1alpha1.CheckpointFinalizer)
 	if err != nil {
 		klog.ErrorS(err, "remove checkpoint finalizer failed", "checkpoint", klog.KObj(checkpoint))
 		return requeueAfter, err

@@ -40,7 +40,7 @@ func TestIsJobCompleted(t *testing.T) {
 			},
 		},
 	}
-	
+
 	completed, success := IsJobCompleted(completedJob)
 	if !completed || !success {
 		t.Errorf("Expected completed=true and success=true for completed job, got completed=%t, success=%t", completed, success)
@@ -57,7 +57,7 @@ func TestIsJobCompleted(t *testing.T) {
 			},
 		},
 	}
-	
+
 	completed, success = IsJobCompleted(failedJob)
 	if !completed || success {
 		t.Errorf("Expected completed=true and success=false for failed job, got completed=%t, success=%t", completed, success)
@@ -74,7 +74,7 @@ func TestIsJobCompleted(t *testing.T) {
 			},
 		},
 	}
-	
+
 	completed, success = IsJobCompleted(inProgressJob)
 	if completed {
 		t.Errorf("Expected completed=false for in-progress job, got completed=%t", completed)
@@ -85,21 +85,21 @@ func TestCommonVolumes(t *testing.T) {
 	// This function depends on environment variables and Config() function
 	// We can test that it returns non-nil slices
 	volumes, volumeMounts := commonVolumes()
-	
+
 	if volumes == nil {
 		t.Errorf("Expected non-nil volumes, got nil")
 	}
-	
+
 	if volumeMounts == nil {
 		t.Errorf("Expected non-nil volumeMounts, got nil")
 	}
-	
+
 	// The function should return 1 volume based on the source code
 	expectedVolumes := 1
 	if len(volumes) != expectedVolumes {
 		t.Errorf("Expected %d volumes, got %d", expectedVolumes, len(volumes))
 	}
-	
+
 	// The function should return 1 volume mount based on the source code
 	expectedMounts := 1
 	if len(volumeMounts) != expectedMounts {
