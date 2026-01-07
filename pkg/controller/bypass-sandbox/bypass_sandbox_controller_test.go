@@ -140,12 +140,14 @@ func TestBypassPodReconciler_Reconcile(t *testing.T) {
 				},
 				Spec: agentsv1alpha1.SandboxSpec{
 					Paused: false,
-					Template: &corev1.PodTemplateSpec{
-						Spec: corev1.PodSpec{
-							Containers: []corev1.Container{
-								{
-									Name:  "main",
-									Image: "nginx:latest",
+					SandboxTemplate: agentsv1alpha1.SandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name:  "main",
+										Image: "nginx:latest",
+									},
 								},
 							},
 						},
@@ -186,12 +188,14 @@ func TestBypassPodReconciler_Reconcile(t *testing.T) {
 				},
 				Spec: agentsv1alpha1.SandboxSpec{
 					Paused: true,
-					Template: &corev1.PodTemplateSpec{
-						Spec: corev1.PodSpec{
-							Containers: []corev1.Container{
-								{
-									Name:  "main",
-									Image: "nginx:latest",
+					SandboxTemplate: agentsv1alpha1.SandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name:  "main",
+										Image: "nginx:latest",
+									},
 								},
 							},
 						},
@@ -232,12 +236,14 @@ func TestBypassPodReconciler_Reconcile(t *testing.T) {
 				},
 				Spec: agentsv1alpha1.SandboxSpec{
 					Paused: true,
-					Template: &corev1.PodTemplateSpec{
-						Spec: corev1.PodSpec{
-							Containers: []corev1.Container{
-								{
-									Name:  "main",
-									Image: "nginx:latest",
+					SandboxTemplate: agentsv1alpha1.SandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name:  "main",
+										Image: "nginx:latest",
+									},
 								},
 							},
 						},

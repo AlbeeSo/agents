@@ -34,7 +34,7 @@ func NewAcsControl(c client.Client, recorder record.EventRecorder) SandboxContro
 		Client:   c,
 		recorder: recorder,
 	}
-	control.inplaceUpdateControl = inplaceupdate.NewInPlaceUpdateControl(control.Client, inplaceupdate.DefaultGeneratePatchBodyFunc)
+	control.inplaceUpdateControl = inplaceupdate.NewInPlaceUpdateControl(control.Client, AcsGeneratePatchBodyFunc)
 	return control
 }
 
@@ -82,9 +82,13 @@ func (r *acsControl) EnsureSandboxUpdated(ctx context.Context, args EnsureFuncAr
 	}
 
 	// resume pod 时需要使用 podInfo 来恢复一些重要的配置
+	// update sandbox status
+	newStatus.NodeName = pod.Spec.NodeName
+	newStatus.SandboxIp = pod.Status.PodIP
 	newStatus.PodInfo = agentsv1alpha1.PodInfo{
 		PodIP:    pod.Status.PodIP,
 		NodeName: pod.Spec.NodeName,
+		PodUID:   pod.UID,
 	}
 	// resume pod 时需要带上这些 annotations
 	newStatus.PodInfo.Annotations = map[string]string{
@@ -445,4 +449,62 @@ func (r *acsControl) handleInplaceUpdateSandbox(ctx context.Context, args Ensure
 	}
 	utils.SetSandboxCondition(newStatus, cond)
 	return false, nil
+}
+
+func AcsGeneratePatchBodyFunc(opts inplaceupdate.InPlaceUpdateOptions) string {
+	box, pod, revision := opts.Box, opts.Pod, opts.Revision
+	state := &inplaceupdate.InPlaceUpdateState{
+		Revision:              revision,
+		UpdateTimestamp:       metav1.Now(),
+		LastContainerStatuses: map[string]inplaceupdate.InPlaceUpdateContainerStatus{},
+	}
+	// container.name -> container
+	originContainers := map[string]corev1.Container{}
+	for i := range box.Spec.Template.Spec.Containers {
+		obj := box.Spec.Template.Spec.Containers[i]
+		originContainers[obj.Name] = obj
+	}
+	// container.name -> imageId
+	originStatus := map[string]string{}
+	for _, status := range pod.Status.ContainerStatuses {
+		originStatus[status.Name] = status.ImageID
+	}
+
+	patchSpec := corev1.PodSpec{}
+	for i := range pod.Spec.Containers {
+		container := pod.Spec.Containers[i]
+		origin, ok := originContainers[container.Name]
+		if !ok {
+			continue
+		}
+		if origin.Image == container.Image {
+			continue
+		}
+		patchContainer := corev1.Container{
+			Name:  container.Name,
+			Image: origin.Image,
+		}
+		patchSpec.Containers = append(patchSpec.Containers, patchContainer)
+		state.UpdateImages = true
+		imageId := originStatus[container.Name]
+		state.LastContainerStatuses[container.Name] = inplaceupdate.InPlaceUpdateContainerStatus{
+			ImageID: imageId,
+		}
+	}
+	if len(patchSpec.Containers) == 0 {
+		return ""
+	}
+
+	annotations := map[string]string{
+		inplaceupdate.PodAnnotationInPlaceUpdateStateKey: utils.DumpJson(state),
+		// sandbox 原地升级场景：
+		// 1. 在 sandbox 创建的时候需要吧 imagecache 关闭掉（这部分配置在 sandboxset 用户加上的）
+		// 2. 在原地升级的时候，需要把开关再打开
+		utils.PodAnnotationEnableAcsImageCacheOld: "true",
+		utils.PodAnnotationEnableAcsImageCacheNew: "true",
+	}
+	labels := map[string]string{
+		agentsv1alpha1.PodLabelTemplateHash: revision,
+	}
+	return fmt.Sprintf(`{"metadata":{"annotations":%s,"labels":%s},"spec":%s}`, utils.DumpJson(annotations), utils.DumpJson(labels), utils.DumpJson(patchSpec))
 }

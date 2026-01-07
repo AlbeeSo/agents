@@ -23,9 +23,9 @@ const (
 
 	PodAnnotationReserveInstance = "ops.alibabacloud.com/reserve-instance"
 
-	PodAnnotationSourcePodUID          = "ops.alibabacloud.com/source-pod-uid"
-	PodAnnotationDeleteOnPaused        = "ops.alibabacloud.com/auto-delete-on-paused"
-	PodAnnotationRecoverFromInstanceID = "ops.alibabacloud.com/recover-from-instance-id"
+	PodAnnotationSourcePodUID             = "ops.alibabacloud.com/source-pod-uid"
+	PodAnnotationDeleteOnPaused           = "ops.alibabacloud.com/auto-delete-on-paused"
+	PodAnnotationRecoverFromInstanceID    = "ops.alibabacloud.com/recover-from-instance-id"
 	PodAnnotationSandboxPersistentContent = "ops.alibabacloud.com/sandbox-persistent-contents"
 
 	PodConditionContainersPaused  = "ContainersPaused"
@@ -50,6 +50,10 @@ const (
 	PodAnnotationResourceUID       = "alibabacloud.com/user-resource-uid"
 
 	CommitAnnotationModeKey = "agents.kruise.io/commit-mode"
+
+	// acs image cache
+	PodAnnotationEnableAcsImageCacheNew = "image.alibabacloud.com/enable-image-cache"
+	PodAnnotationEnableAcsImageCacheOld = "registry.alibabacloud.com/enable-image-cache"
 )
 
 func InjectResumedPod(box *agentsv1alpha1.Sandbox, pod *corev1.Pod) {
