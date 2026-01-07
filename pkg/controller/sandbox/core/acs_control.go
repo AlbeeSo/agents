@@ -26,15 +26,15 @@ const AcsControlName = "acs"
 type acsControl struct {
 	client.Client
 	recorder             record.EventRecorder
-	inplaceUpdateControl inplaceupdate.InPlaceUpdateControl
+	inplaceUpdateControl *inplaceupdate.InPlaceUpdateControl
 }
 
 func NewAcsControl(c client.Client, recorder record.EventRecorder) SandboxControl {
 	control := &acsControl{
-		Client:               c,
-		recorder:             recorder,
-		inplaceUpdateControl: inplaceupdate.InPlaceUpdateControl{Client: c},
+		Client:   c,
+		recorder: recorder,
 	}
+	control.inplaceUpdateControl = inplaceupdate.NewInPlaceUpdateControl(control.Client, inplaceupdate.DefaultGeneratePatchBodyFunc)
 	return control
 }
 
@@ -422,8 +422,11 @@ func (r *acsControl) handleInplaceUpdateSandbox(ctx context.Context, args Ensure
 
 	// start inplace update sandbox
 	opts := inplaceupdate.InPlaceUpdateOptions{Pod: pod, Box: box, Revision: newStatus.UpdateRevision}
-	if err = r.inplaceUpdateControl.Update(ctx, opts); err != nil {
+	changed, err := r.inplaceUpdateControl.Update(ctx, opts)
+	if err != nil {
 		return false, err
+	} else if !changed {
+		return true, nil
 	}
 	// update sandbox inplace-update
 	cond := metav1.Condition{
