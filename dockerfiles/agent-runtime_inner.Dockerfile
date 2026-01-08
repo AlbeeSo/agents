@@ -1,0 +1,29 @@
+FROM golang:1.24-alpine AS builder
+
+# Install dependencies
+RUN apk update && \
+    apk upgrade && \
+    apk add --no-cache git curl bash openssh-client && \
+    ssh-keyscan -H github.com >> /etc/ssh/ssh_known_hosts
+
+WORKDIR /go/src
+
+RUN git clone https://github.com/e2b-dev/infra -b 2025.33
+RUN cd infra/packages/envd && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -a -o bin/envd
+
+RUN git config --global url."git@gitlab.alibaba-inc.com:".insteadOf "https://gitlab.alibaba-inc.com/"
+RUN mkdir -p -m 0600 ~/.ssh && ssh-keyscan gitlab.alibaba-inc.com >> ~/.ssh/known_hosts
+ARG CACHE_BUSTER=1
+RUN rm -rf e2b-validation
+RUN --mount=type=ssh git clone git@gitlab.alibaba-inc.com:qiuyuanhui.qyh/e2b-validation.git -b support_command_line_symlink
+RUN cd e2b-validation/cmd_v2 && git log && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o sandbox-runtime-storage main.go
+
+# Use distroless as minimal base image to package the manager binary
+# Refer to https://github.com/GoogleContainerTools/distroless for more details
+FROM registry-cn-hangzhou.ack.aliyuncs.com/dev/alpine:3.20-update AS runtime
+WORKDIR /workspace
+COPY --from=builder /go/src/infra/packages/envd/bin/envd /workspace/envd
+COPY --from=builder /go/src/e2b-validation/cmd_v2/sandbox-runtime-storage /workspace/sandbox-runtime-storage
+COPY "../cmd/agent-runtime/entrypoint_inner.sh" /workspace/entrypoint_inner.sh
+COPY ../pkg/agent-runtime/envd-run.sh /workspace/envd-run.sh
+ENTRYPOINT ["sh", "/workspace/entrypoint_inner.sh"]
