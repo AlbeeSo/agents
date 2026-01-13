@@ -11,6 +11,7 @@ COPY ../cmd/sandbox-manager ./cmd/sandbox-manager
 COPY ../pkg ./pkg
 COPY ../api  ./api
 COPY ../client ./client
+COPY ../proto ./proto
 
 ENV GOPROXY=${GOPROXY:-"https://goproxy.cn/,http://gomodule-repository.aone.alibaba-inc.com,https://mirrors.aliyun.com/goproxy/,direct"} \
     GOPRIVATE=${GOPRIVATE:-"gitlab.alibaba-inc.com"} \
