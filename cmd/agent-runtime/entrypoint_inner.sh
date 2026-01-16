@@ -52,4 +52,9 @@ chmod +x "$ENVD_DIR/sandbox-runtime-storage" || {
 }
 
 echo "Files successfully copied to $ENVD_DIR"
-sleep inf
+
+cleanup() {
+    exit 0
+}
+trap cleanup TERM
+tail -f /dev/null
