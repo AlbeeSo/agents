@@ -24,9 +24,6 @@ func validateACSPodTemplate(tmpl corev1.PodTemplateSpec, fldPath *field.Path) fi
 
 func validateACSPodTemplateSpec(spec corev1.PodSpec, fldPath *field.Path) field.ErrorList {
 	var errList field.ErrorList
-	if len(spec.Containers) != 1 {
-		errList = append(errList, field.Invalid(fldPath.Child("containers[0]"), spec.Containers, "sandbox template should have only one container"))
-	}
 	for _, container := range spec.Containers {
 		fld := fldPath.Child("containers[0]")
 		if container.LivenessProbe != nil {
@@ -34,15 +31,6 @@ func validateACSPodTemplateSpec(spec corev1.PodSpec, fldPath *field.Path) field.
 		}
 		if container.ReadinessProbe != nil {
 			errList = append(errList, field.Invalid(fld.Child("readinessProbe"), container.ReadinessProbe, "sandbox template should not have readiness probe"))
-		}
-		if sc := container.SecurityContext; sc != nil {
-			fld := fld.Child("securityContext")
-			if ptr.Deref(sc.Privileged, false) {
-				errList = append(errList, field.Invalid(fld.Child("privileged"), sc.Privileged, "sandbox template should not have privileged == true"))
-			}
-			if ptr.Deref(sc.AllowPrivilegeEscalation, false) {
-				errList = append(errList, field.Invalid(fld.Child("allowPrivilegeEscalation"), sc.AllowPrivilegeEscalation, "sandbox template should not have allowPrivilegeEscalation == true"))
-			}
 		}
 	}
 	for i, volume := range spec.Volumes {
@@ -55,9 +43,6 @@ func validateACSPodTemplateSpec(spec corev1.PodSpec, fldPath *field.Path) field.
 		}
 		if volume.Secret != nil {
 			errList = append(errList, field.Invalid(fld.Child("secret"), volume.Secret, "sandbox template should not have secret volume"))
-		}
-		if volume.HostPath != nil {
-			errList = append(errList, field.Invalid(fld.Child("hostPath"), volume.HostPath, "sandbox template should not have host path volume"))
 		}
 		if volume.Projected != nil {
 			errList = append(errList, field.Invalid(fld.Child("projected"), volume.Projected, "sandbox template should not have projected volume"))
