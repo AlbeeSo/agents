@@ -23,9 +23,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
-	"github.com/openkruise/agents/pkg/utils"
-	utils2 "github.com/openkruise/agents/test/e2e/utils"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,6 +30,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/utils/pointer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/utils"
+	utils2 "github.com/openkruise/agents/test/e2e/utils"
 )
 
 var _ = Describe("Test Checkpoint", Ordered, func() {
@@ -158,21 +159,4 @@ func getInnerPodTemplate(labels, annotations map[string]string,
 		processor(&template)
 	}
 	return template
-}
-
-func createNamespace(ctx context.Context) string {
-	rand.Seed(time.Now().UnixNano())
-	chars := "abcdefghijklmnopqrstuvwxyz0123456789"
-	suffix := make([]byte, 5)
-	for i := range suffix {
-		suffix[i] = chars[rand.Intn(len(chars))]
-	}
-	name := "checkpoint-e2e-" + string(suffix)
-	obj := &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name,
-		},
-	}
-	Expect(k8sClient.Create(ctx, obj)).To(Succeed())
-	return name
 }

@@ -23,7 +23,8 @@ import (
 
 	"github.com/docker/go-units"
 	batchv1 "k8s.io/api/batch/v1"
-	"k8s.io/api/core/v1"
+
+	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 )
@@ -130,7 +131,7 @@ func GetImageSizeInfo(imageRef string, imageInfo string) (*ImageInfo, error) {
 		imageID = strings.Split(imageID, ":")[0]
 	}
 
-	lines := strings.Split(strings.TrimSpace(string(imageInfo)), "\n")
+	lines := strings.Split(strings.TrimSpace(imageInfo), "\n")
 	for _, line := range lines {
 		var img ImageInfo
 		if err := json.Unmarshal([]byte(line), &img); err != nil {

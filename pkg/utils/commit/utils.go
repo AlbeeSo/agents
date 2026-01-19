@@ -53,10 +53,9 @@ func ParseImageReferences(image string) (string, string, error) {
 		return "", "", fmt.Errorf("image must be tagged")
 	}
 
-	repo := reference.FamiliarName(named)
 	domain := reference.Domain(named)
 	path := reference.Path(named)
-	repo = domain + "/" + path
+	repo := domain + "/" + path
 
 	tag := tagged.Tag()
 	return repo, tag, nil

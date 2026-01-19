@@ -99,7 +99,7 @@ func (r *commonControl) EnsureSandboxUpdated(ctx context.Context, args EnsureFun
 	// If a Pod is no longer present in the Running state, it should be considered an abnormal situation.
 	if pod == nil {
 		newStatus.Phase = agentsv1alpha1.SandboxFailed
-		newStatus.Message = "Sandbox Pod Not Found"
+		newStatus.Message = SandboxPodNotFoundMsg
 		return nil
 	}
 	// For non-Recreate upgrade policy (e.g., sandbox-manager triggered inplace update via annotation),

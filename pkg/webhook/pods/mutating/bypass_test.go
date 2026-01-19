@@ -6,9 +6,6 @@ import (
 	"testing"
 
 	"github.com/onsi/gomega"
-	"github.com/openkruise/agents/api/v1alpha1"
-	"github.com/openkruise/agents/pkg/utils"
-	"github.com/openkruise/agents/pkg/webhook/types"
 	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -19,6 +16,10 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	"github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/utils"
+	"github.com/openkruise/agents/pkg/webhook/types"
 )
 
 func TestHandleCreate(t *testing.T) {
@@ -151,12 +152,14 @@ func TestHandleCreate(t *testing.T) {
 				},
 				Spec: v1alpha1.SandboxSpec{
 					Paused: true,
-					Template: &corev1.PodTemplateSpec{
-						Spec: corev1.PodSpec{
-							Containers: []corev1.Container{
-								{
-									Name:  "test-container",
-									Image: "new-image:latest",
+					SandboxTemplate: v1alpha1.SandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name:  "test-container",
+										Image: "new-image:latest",
+									},
 								},
 							},
 						},

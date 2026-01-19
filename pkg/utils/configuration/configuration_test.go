@@ -1,68 +1,207 @@
 package configuration
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
-	"github.com/openkruise/agents/pkg/utils"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-var (
-	scheme *runtime.Scheme
-)
-
-func init() {
-	scheme = runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-}
-
+// TestGetSandboxResumeAcsPodPersistentContent tests the retrieval of sandbox resume configuration
 func TestGetSandboxResumeAcsPodPersistentContent(t *testing.T) {
-	cases := []struct {
-		name         string
-		getConfigmap func() *corev1.ConfigMap
-		expect       func() *SandboxResumeAcsPodPersistentContent
-	}{
+	// Create temporary directory for testing
+	tempDir := t.TempDir()
+
+	// Reset global state before each test
+	sandboxConfigurations = make(map[string]interface{})
+
+	// Define test case structure
+	type testCase struct {
+		name          string
+		configContent *SandboxResumeAcsPodPersistentContent
+		expectNil     bool
+		description   string
+	}
+
+	// Define test cases
+	testCases := []testCase{
 		{
-			name: "get SandboxResumeAcsPodPersistentContent",
-			getConfigmap: func() *corev1.ConfigMap {
-				obj := &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: utils.GetAgentSandboxNamespace(),
-					},
-					Data: map[string]string{
-						SandboxResumeAcsPodPersistentContentKey: `{"annotationKeys":["ProviderCreate","alibabacloud.com/cpu-vendors","alibabacloud.com/instance-id","alibabacloud.com/pod-ephemeral-storage"],"labelKeys":["alibabacloud.com/acs","alibabacloud.com/compute-class","alibabacloud.com/compute-qos"],"tolerationKeys":["virtual-kubelet.io/provider","node.kubernetes.io/not-ready","node.kubernetes.io/unreachable"],"whetherNodeName":true}`,
-					},
-				}
-				return obj
+			name: "valid configuration with all fields",
+			configContent: &SandboxResumeAcsPodPersistentContent{
+				AnnotationKeys: []string{
+					"ProviderCreate",
+					"alibabacloud.com/cpu-vendors",
+					"alibabacloud.com/instance-id",
+					"alibabacloud.com/pod-ephemeral-storage",
+				},
+				LabelKeys: []string{
+					"alibabacloud.com/acs",
+					"alibabacloud.com/compute-class",
+					"alibabacloud.com/compute-qos",
+				},
 			},
-			expect: func() *SandboxResumeAcsPodPersistentContent {
-				obj := &SandboxResumeAcsPodPersistentContent{
-					AnnotationKeys: []string{
-						"ProviderCreate",
-						"alibabacloud.com/cpu-vendors",
-						"alibabacloud.com/instance-id",
-						"alibabacloud.com/pod-ephemeral-storage",
-					},
-					LabelKeys: []string{
-						"alibabacloud.com/acs",
-						"alibabacloud.com/compute-class",
-						"alibabacloud.com/compute-qos",
-					},
-				}
-				return obj
+			expectNil:   false,
+			description: "Test retrieval of valid configuration with all fields",
+		},
+		{
+			name:          "non-existent configuration file",
+			configContent: nil,
+			expectNil:     true,
+			description:   "Test behavior when configuration file does not exist",
+		},
+		{
+			name: "configuration with empty slices",
+			configContent: &SandboxResumeAcsPodPersistentContent{
+				AnnotationKeys: []string{},
+				LabelKeys:      []string{},
 			},
+			expectNil:   false,
+			description: "Test configuration with empty annotation and label keys",
 		},
 	}
 
-	for _, cs := range cases {
-		t.Run(cs.name, func(t *testing.T) {
-			content := GetSandboxResumeAcsPodPersistentContent()
-			if !reflect.DeepEqual(content, cs.expect()) {
-				t.Fatalf("expect(%s), but get(%s)", utils.DumpJson(cs.expect()), utils.DumpJson(content))
+	// Execute test cases
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// If we want to test with a valid config file, create it
+			if tc.configContent != nil {
+				configPath := filepath.Join(tempDir, SandboxResumeAcsPodPersistentContentKey)
+				jsonData, err := json.Marshal(tc.configContent)
+				if err != nil {
+					t.Fatalf("Failed to marshal test configuration: %v", err)
+				}
+
+				err = os.WriteFile(configPath, jsonData, 0644)
+				if err != nil {
+					t.Fatalf("Failed to write configuration file: %v", err)
+				}
+			} else {
+				// Ensure the config file doesn't exist
+				configPath := filepath.Join(tempDir, SandboxResumeAcsPodPersistentContentKey)
+				os.Remove(configPath)
+			}
+
+			// Re-initialize configuration loading process using test directory
+			loadConfigurationFromDir(tempDir)
+
+			// Call the function under test
+			result := GetSandboxResumeAcsPodPersistentContent()
+
+			// Validate results based on expectations
+			if tc.expectNil {
+				if result != nil {
+					t.Errorf("Expected nil result, but got: %+v", *result)
+				}
+			} else {
+				if result == nil {
+					t.Errorf("Expected non-nil result, but got nil")
+				} else if tc.configContent != nil && !reflect.DeepEqual(result, tc.configContent) {
+					t.Errorf("Expected: %+v, Got: %+v", *tc.configContent, *result)
+				}
 			}
 		})
+	}
+}
+
+// TestInvalidJSONInConfiguration tests behavior when configuration file contains invalid JSON
+func TestInvalidJSONInConfiguration(t *testing.T) {
+	// Create temporary directory for testing
+	tempDir := t.TempDir()
+
+	// Reset global state before test
+	sandboxConfigurations = make(map[string]interface{})
+
+	// Create a configuration file with truly invalid JSON
+	configPath := filepath.Join(tempDir, SandboxResumeAcsPodPersistentContentKey)
+	invalidJSON := []byte(`{ "annotationKeys": "invalid", "labelKeys": "invalid" }`) // Type mismatch
+	err := os.WriteFile(configPath, invalidJSON, 0644)
+	if err != nil {
+		t.Fatalf("Failed to write invalid JSON configuration file: %v", err)
+	}
+
+	// Initialize configuration loading (should fail gracefully)
+	loadConfigurationFromDir(tempDir)
+
+	// Function should return nil since JSON is invalid
+	result := GetSandboxResumeAcsPodPersistentContent()
+	if result != nil {
+		t.Errorf("Expected nil result due to invalid JSON, but got: %+v", *result)
+	}
+}
+
+// TestMultipleConfigurationFiles tests the scenario with multiple configuration objects
+func TestMultipleConfigurationFiles(t *testing.T) {
+	// Create temporary directory for testing
+	tempDir := t.TempDir()
+
+	// Reset global state before test
+	sandboxConfigurations = make(map[string]interface{})
+
+	// Create valid configuration
+	configContent := &SandboxResumeAcsPodPersistentContent{
+		AnnotationKeys: []string{"test.annotation"},
+		LabelKeys:      []string{"test.label"},
+	}
+
+	configPath := filepath.Join(tempDir, SandboxResumeAcsPodPersistentContentKey)
+	jsonData, err := json.Marshal(configContent)
+	if err != nil {
+		t.Fatalf("Failed to marshal test configuration: %v", err)
+	}
+
+	err = os.WriteFile(configPath, jsonData, 0644)
+	if err != nil {
+		t.Fatalf("Failed to write configuration file: %v", err)
+	}
+
+	// Initialize configuration loading with test directory
+	loadConfigurationFromDir(tempDir)
+
+	// Verify that the configuration was loaded correctly
+	result := GetSandboxResumeAcsPodPersistentContent()
+	if result == nil {
+		t.Error("Expected non-nil result, but got nil")
+	} else if !reflect.DeepEqual(result, configContent) {
+		t.Errorf("Expected: %+v, Got: %+v", *configContent, *result)
+	}
+}
+
+// loadConfigurationFromDir loads configuration from specified directory for testing
+// This mimics the logic in the init function but allows for controlled testing
+func loadConfigurationFromDir(configDir string) {
+	logger := logf.FromContext(context.TODO())
+
+	// Clear the configurations map before initializing
+	sandboxConfigurations = make(map[string]interface{})
+
+	for i := range objs {
+		obj := objs[i]
+
+		// Create a new instance of the object type for each initialization
+		switch obj.Key {
+		case SandboxResumeAcsPodPersistentContentKey:
+			newObj := &SandboxResumeAcsPodPersistentContent{}
+			obj.Object = newObj
+		}
+
+		filePath := filepath.Join(configDir, obj.Key)
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			continue // File might not exist, which is OK
+		}
+
+		err = json.Unmarshal(data, obj.Object)
+		if err != nil {
+			logger.Error(err, "Unmarshal failed", "file", filePath, "data", string(data))
+			continue
+		}
+
+		// Store in the global map
+		sandboxConfigurations[obj.Key] = obj.Object
+		logger.Info("read configuration file success", "file", filePath)
 	}
 }

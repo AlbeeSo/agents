@@ -5,11 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
-	"github.com/openkruise/agents/pkg/sandbox-manager/consts"
-	"github.com/openkruise/agents/pkg/utils"
-	"github.com/openkruise/agents/pkg/utils/configuration"
-	"github.com/openkruise/agents/pkg/utils/inplaceupdate"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,9 +14,18 @@ import (
 	"k8s.io/utils/pointer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/sandbox-manager/consts"
+	"github.com/openkruise/agents/pkg/utils"
+	"github.com/openkruise/agents/pkg/utils/configuration"
+	"github.com/openkruise/agents/pkg/utils/inplaceupdate"
 )
 
-const AcsControlName = "acs"
+const (
+	AcsControlName        = "acs"
+	SandboxPodNotFoundMsg = "Sandbox Pod Not Found"
+)
 
 type acsControl struct {
 	client.Client
@@ -77,7 +81,7 @@ func (r *acsControl) EnsureSandboxUpdated(ctx context.Context, args EnsureFuncAr
 	// Running 状态如果 Pod 不在了，应该是异常情况。
 	if pod == nil {
 		newStatus.Phase = agentsv1alpha1.SandboxFailed
-		newStatus.Message = "Sandbox Pod Not Found"
+		newStatus.Message = SandboxPodNotFoundMsg
 		return nil
 	}
 
