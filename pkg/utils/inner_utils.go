@@ -23,10 +23,17 @@ const (
 
 	PodAnnotationReserveInstance = "ops.alibabacloud.com/reserve-instance"
 
+	PodAnnotationPauseMode     = "ops.alibabacloud.com/pause-mode"
+	PodAnnotationHibernateMode = "hibernate"
+
 	PodAnnotationSourcePodUID             = "ops.alibabacloud.com/source-pod-uid"
 	PodAnnotationDeleteOnPaused           = "ops.alibabacloud.com/auto-delete-on-paused"
 	PodAnnotationRecoverFromInstanceID    = "ops.alibabacloud.com/recover-from-instance-id"
 	PodAnnotationSandboxPersistentContent = "ops.alibabacloud.com/sandbox-persistent-contents"
+
+	PodConditionReasonPauseReleased = "PauseReleased"
+	// PodResumedReasonResumeStageMismatch 表示 resume 唤醒浅休眠实例时，底层已经释放掉了，需要转为深休眠唤醒方式
+	PodResumedReasonResumeStageMismatch = "ResumeStageMismatch"
 
 	// SandboxAnnotationEnableVKDeleteInstance 用于标识是否需要 VK 来处理 sandbox deletion 事件
 	SandboxAnnotationEnableVKDeleteInstance = "alibabacloud.com/enable-vk-delete-instance"

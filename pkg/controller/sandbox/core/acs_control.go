@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	AcsControlName        = "acs"
-	SandboxPodNotFoundMsg = "Sandbox Pod Not Found"
+	AcsControlName                   = "acs"
+	SandboxPodNotFoundMsg            = "Sandbox Pod Not Found"
+	SandboxPausedReasonPausedSucceed = "PauseSucceed"
 )
 
 type acsControl struct {
@@ -131,7 +132,13 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 			LastTransitionTime: metav1.Now(),
 		}
 		utils.SetSandboxCondition(newStatus, *cond)
-	} else if cond.Status == metav1.ConditionTrue {
+	}
+
+	// 这种阶段如果 Pod 不存在，是异常情况。
+	if pod == nil && cond.Reason != agentsv1alpha1.SandboxPausedReasonDeletePod {
+		logger.Info("sandbox pod is nil in paused phase, which is abnormal", "condition", utils.DumpJson(cond))
+		newStatus.Phase = agentsv1alpha1.SandboxFailed
+		newStatus.Message = SandboxPodNotFoundMsg
 		return nil
 	}
 
@@ -148,20 +155,32 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 		// 如果不包含 pause 涉及的annotations，需要 patch 上
 		if !isContainPodPausedAnnotations(pod) {
 			clone := pod.DeepCopy()
-			body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s","%s":"%s"}}}`, utils.PodAnnotationSandboxPause, utils.True, utils.PodAnnotationReserveInstance, utils.True)
+			body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s"}}}`, utils.PodAnnotationSandboxPause, utils.True)
 			if err = r.Patch(context.TODO(), clone, client.RawPatch(types.StrategicMergePatchType, []byte(body))); err != nil {
-				logger.Error(err, "Patch Pod Annotation Failed",
+				logger.Error(err, "patch pod paused annotation failed",
 					"at", agentsv1alpha1.SandboxPausedReasonSetPause)
 				return err
 			}
-			logger.Info("Patch pod annotations success",
+			logger.Info("patch pod paused annotations success",
 				"at", agentsv1alpha1.SandboxPausedReasonSetPause)
 			return nil
 		}
 
 		podCond := utils.GetPodCondition(&pod.Status, utils.PodConditionContainersPaused)
 		if podCond == nil || podCond.Status == corev1.ConditionFalse {
+			logger.Info("sandbox is pausing")
+			return nil
 		} else {
+			cond.Reason = SandboxPausedReasonPausedSucceed
+			cond.Status = metav1.ConditionTrue
+			utils.SetSandboxCondition(newStatus, *cond)
+		}
+
+	case SandboxPausedReasonPausedSucceed:
+		podCond := utils.GetPodCondition(&pod.Status, utils.PodConditionContainersPaused)
+		// 底层实例被释放，需要删除 Pod
+		if podCond != nil && podCond.Reason == utils.PodConditionReasonPauseReleased {
+			logger.Info("pod is released, and delete it")
 			cond.Reason = agentsv1alpha1.SandboxPausedReasonDeletePod
 			utils.SetSandboxCondition(newStatus, *cond)
 		}
@@ -175,8 +194,6 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 		}
 		// Pod 删除完成，休眠完成
 		if pod == nil {
-			cond.Status = metav1.ConditionTrue
-			utils.SetSandboxCondition(newStatus, *cond)
 			return nil
 		}
 		// Pod 删除未完成，等待
@@ -184,46 +201,89 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 			logger.Info("Sandbox wait pod paused")
 			return nil
 		}
-		// 删除 Pod
-		err = r.Delete(ctx, pod, &client.DeleteOptions{GracePeriodSeconds: pointer.Int64(30)})
-		if err != nil && !errors.IsNotFound(err) {
-			logger.Error(err, "Delete pod failed")
+		// 删除之前需要先 patch reserved 标，保证底层不删除实例
+		return r.deletePodAndReserveInstance(ctx, pod)
+	}
+	return nil
+}
+
+// deletePodAndReserveInstance 删除 pod 但是保留 ACS Instance 底层实例
+func (r *acsControl) deletePodAndReserveInstance(ctx context.Context, pod *corev1.Pod) error {
+	logger := logf.FromContext(ctx).WithValues("pod", klog.KObj(pod))
+	// 删除之前需要先 patch reserved 标，保证底层不删除实例
+	if value, ok := pod.Annotations[utils.PodAnnotationReserveInstance]; !ok || value != utils.True {
+		clone := pod.DeepCopy()
+		body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s"}}}`, utils.PodAnnotationReserveInstance, utils.True)
+		if err := r.Patch(ctx, clone, client.RawPatch(types.StrategicMergePatchType, []byte(body))); err != nil {
+			logger.Error(err, "patch pod reserved annotation failed",
+				"at", agentsv1alpha1.SandboxPausedReasonSetPause)
 			return err
 		}
-		logger.Info("Delete pod success")
+		logger.Info("patch pod reserved annotations success")
+		pod = clone
 	}
+	// 删除 Pod
+	err := r.Delete(ctx, pod)
+	if err != nil && !errors.IsNotFound(err) {
+		logger.Error(err, "Delete pod failed")
+		return err
+	}
+	logger.Info("Delete pod and reserve instance success")
 	return nil
 }
 
 func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncArgs) error {
 	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
-	// 首先创建 Pod
+	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
+
+	if pod != nil && !pod.DeletionTimestamp.IsZero() {
+		return nil
+	}
+
 	var err error
+	// 底层实例已经释放，深休眠场景。先创建Pod，再 resume Pod
 	if pod == nil {
 		pod, err = r.createPod(ctx, box, newStatus)
-		if err != nil && !errors.IsAlreadyExists(err) {
-			return err
+		if err != nil {
 			// 如果已经存在了，需要等待 informer 缓存数据
-		} else if errors.IsAlreadyExists(err) {
-			return nil
-		}
-		// ACS场景Resume逻辑如下：
-		// 1. 创建Pod带上 podInfo 中记录的 annotations、labels
-		// 2. 创建 Pod 增加一个额外的 annotations ops.alibabacloud.com/recreating
-		// 3. vk reconcile 时对于 annotations ops.alibabacloud.com/recreating 的Pod会跳过，不会处理
-		// 4. sandbox-controller 创建Pod之后，立马 patch pod.status.condition[ContainersPaused]=true，并且去掉 pod annotations ops.alibabacloud.com/recreating
-		// 5. vk 看到上述Pod，pod.status.condition[ContainersPaused]=true 并且 没有 annotations ops.alibabacloud.com/recreating 会直接调用 plm resume 接口
-		if err = r.resumeAcsPod(ctx, pod); err != nil {
-			return err
-		}
-		// 兜底场景：如果第一次创建 Create Pod成功了，但是 patch pod 失败了，需要这里进行兜底。
-	} else if v, ok := pod.Annotations[utils.PodAnnotationPodRecreating]; ok && v == "true" {
-		if err = r.resumeAcsPod(ctx, pod); err != nil {
+			if errors.IsAlreadyExists(err) {
+				logger.Info("resume: pod already exists, wait for informer cache")
+				return nil
+			}
 			return err
 		}
 	}
+	// ACS场景Resume逻辑如下：
+	// 1. 创建Pod带上 podInfo 中记录的 annotations、labels
+	// 2. 创建 Pod 增加一个额外的 annotations ops.alibabacloud.com/recreating
+	// 3. vk reconcile 时对于 annotations ops.alibabacloud.com/recreating 的Pod会跳过，不会处理
+	// 4. sandbox-controller 创建Pod之后，立马 patch pod.status.condition[ContainersPaused]=true，并且去掉 pod annotations ops.alibabacloud.com/recreating
+	// 5. vk 看到上述Pod，pod.status.condition[ContainersPaused]=true 并且 没有 annotations ops.alibabacloud.com/recreating 会直接调用 plm resume 接口
+	if v, ok := pod.Annotations[utils.PodAnnotationPodRecreating]; ok && v == utils.True {
+		return r.resumeAcsPod(ctx, pod)
+	}
 
-	if pod != nil && pod.Status.Phase == corev1.PodRunning {
+	// 底层实例没有释放，浅休眠场景，直接 resume Pod
+	if value, ok := pod.Annotations[utils.PodAnnotationSandboxPause]; ok && value == utils.True {
+		clone := pod.DeepCopy()
+		body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":null}}}`, utils.PodAnnotationSandboxPause)
+		if err = r.Patch(context.TODO(), clone, client.RawPatch(types.StrategicMergePatchType, []byte(body))); err != nil {
+			logger.Error(err, "remove pod paused annotation failed",
+				"at", agentsv1alpha1.SandboxPausedReasonSetPause)
+			return err
+		}
+		logger.Info("remove pod paused annotations success",
+			"at", agentsv1alpha1.SandboxPausedReasonSetPause)
+		return nil
+	}
+
+	resumedCondition := utils.GetPodCondition(&pod.Status, utils.PodConditionContainersResumed)
+	if resumedCondition != nil && resumedCondition.Reason == utils.PodResumedReasonResumeStageMismatch {
+		logger.Info("sandbox resume stage mismatch, and delete pod to resume again")
+		return r.deletePodAndReserveInstance(ctx, pod)
+	}
+
+	if pod.Status.Phase == corev1.PodRunning {
 		pCond := utils.GetPodCondition(&pod.Status, corev1.PodReady)
 		if pCond == nil || pCond.Status == corev1.ConditionFalse {
 			return nil
@@ -264,7 +324,7 @@ func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFun
 			}
 			logger.Info("update sandbox annotation[alibabacloud.com/enable-vk-delete-instance]=true success")
 		}
-		logger.Info("Waiting VK delete instance")
+		logger.Info("waiting vk delete instance")
 		return nil
 	}
 
@@ -278,7 +338,7 @@ func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFun
 		logger.Info("remove sandbox finalizer success")
 		return nil
 	} else if !pod.DeletionTimestamp.IsZero() {
-		logger.Info("Pod is in deleting, and wait a moment")
+		logger.Info("pod is in deleting, and wait a moment")
 		return nil
 	}
 
@@ -313,7 +373,7 @@ func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox,
 		logger.Error(err, "create pod failed")
 		return nil, err
 	}
-	logger.Info("Create pod success", "Body", utils.DumpJson(pod))
+	logger.Info("create pod success", "Body", utils.DumpJson(pod))
 	return pod, nil
 }
 
@@ -333,6 +393,8 @@ func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agen
 		contents := strings.Join(box.Spec.PersistentContents, ",")
 		pod.Annotations[utils.PodAnnotationSandboxPersistentContent] = contents
 	}
+	// 统一休眠模式（先浅休眠，后面深休眠）默认需要带上 hibernate 标
+	pod.Annotations[utils.PodAnnotationPauseMode] = utils.PodAnnotationHibernateMode
 	return pod, nil
 }
 
@@ -356,16 +418,13 @@ func (r *acsControl) resumeAcsPod(ctx context.Context, pod *corev1.Pod) error {
 		logger.Error(err, "resume and patch pod failed")
 		return err
 	}
-	logger.Info("resume and patch pod success")
+	logger.Info("resume and patch pod success with hibernate")
 	return nil
 }
 
-// ACS场景，休眠 Pod 需要带上 PodAnnotationSandboxPause 和 PodAnnotationReserveInstance 标
+// ACS场景，休眠 Pod 需要带上 PodAnnotationSandboxPause
 func isContainPodPausedAnnotations(pod *corev1.Pod) bool {
 	if value, ok := pod.Annotations[utils.PodAnnotationSandboxPause]; !ok || value != utils.True {
-		return false
-	}
-	if value, ok := pod.Annotations[utils.PodAnnotationReserveInstance]; !ok || value != utils.True {
 		return false
 	}
 	return true

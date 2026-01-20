@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -37,6 +38,7 @@ func TestIsContainsPodPausedAnnotations(t *testing.T) {
 			expected: false,
 		},
 		{
+			// 新逻辑：只检查 PodAnnotationSandboxPause，有则返回 true
 			name: "only annotation PodAnnotationSandboxPause",
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
@@ -45,9 +47,10 @@ func TestIsContainsPodPausedAnnotations(t *testing.T) {
 					},
 				},
 			},
-			expected: false,
+			expected: true,
 		},
 		{
+			// 新逻辑：仅有 ReserveInstance 无效，返回 false
 			name: "only annotation PodAnnotationReserveInstance",
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
@@ -59,6 +62,7 @@ func TestIsContainsPodPausedAnnotations(t *testing.T) {
 			expected: false,
 		},
 		{
+			// 同时有两个 annotation，也返回 true
 			name: "all annotation PodAnnotationReserveInstance, PodAnnotationSandboxPause",
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
@@ -700,15 +704,15 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 			},
 		},
 		{
-			name: "pod with containers paused condition should transition to DeletePod",
+			// SetPause + ContainersPaused=True → 新逻辑转为 PausedSucceed（中间态），不再直接 DeletePod
+			name: "pod has pause annotation and ContainersPaused=True - should transition to PausedSucceed",
 			args: EnsureFuncArgs{
 				Pod: &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "test-sandbox",
 						Namespace: "default",
 						Annotations: map[string]string{
-							utils.PodAnnotationSandboxPause:    utils.True,
-							utils.PodAnnotationReserveInstance: utils.True,
+							utils.PodAnnotationSandboxPause: utils.True,
 						},
 					},
 					Status: corev1.PodStatus{
@@ -740,8 +744,11 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 			wantErr: false,
 			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
 				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
-				if pausedCond != nil && pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonDeletePod {
-					t.Errorf("Expected reason to be DeletePod, got %v", pausedCond.Reason)
+				if pausedCond == nil || pausedCond.Reason != SandboxPausedReasonPausedSucceed {
+					t.Errorf("Expected reason to be PausedSucceed, got %v", pausedCond.Reason)
+				}
+				if pausedCond.Status != metav1.ConditionTrue {
+					t.Errorf("Expected condition status to be True after paused succeed")
 				}
 			},
 		},
@@ -783,9 +790,10 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 			},
 		},
 		{
-			name: "pod already deleted should complete pause",
+			// 新代码：pod 删除完成直接 return nil，condition 状态保持不变（不再设置为 True）
+			name: "pod already deleted in DeletePod phase - should return nil without changing condition",
 			args: EnsureFuncArgs{
-				Pod: nil, // Pod is nil, meaning it's been deleted
+				Pod: nil,
 				Box: &agentsv1alpha1.Sandbox{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "test-sandbox",
@@ -805,9 +813,316 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 			},
 			wantErr: false,
 			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				// 新逻辑：pod 删除完成直接 return nil，condition 不变（由上层控制器负责切换阶段）
 				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
-				if pausedCond == nil || pausedCond.Status != metav1.ConditionTrue {
-					t.Error("Paused condition should be True when pod is deleted")
+				if pausedCond == nil || pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonDeletePod {
+					t.Errorf("Expected reason to remain DeletePod, got %v", pausedCond.Reason)
+				}
+			},
+		},
+		{
+			// pod 为 nil 且 reason 不是 DeletePod，应标记为 Failed
+			name: "pod is nil in SetPause reason - should mark sandbox as Failed",
+			args: EnsureFuncArgs{
+				Pod: nil,
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(agentsv1alpha1.SandboxConditionPaused),
+							Status:             metav1.ConditionFalse,
+							Reason:             agentsv1alpha1.SandboxPausedReasonSetPause,
+							LastTransitionTime: now,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase != agentsv1alpha1.SandboxFailed {
+					t.Errorf("Expected phase to be Failed, got %v", status.Phase)
+				}
+				if status.Message != SandboxPodNotFoundMsg {
+					t.Errorf("Expected message to be '%s', got %v", SandboxPodNotFoundMsg, status.Message)
+				}
+			},
+		},
+		{
+			// pod 没有 pause annotation，patch 成功（pod 已预先在 client 中创建），覆盖行 164-166
+			name: "pod without pause annotation, patch succeeds - should return nil",
+			setupClient: func(c client.Client) {
+				_ = c.Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        "test-sandbox-patch-ok",
+						Namespace:   "default",
+						Annotations: map[string]string{},
+					},
+				})
+			},
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        "test-sandbox-patch-ok",
+						Namespace:   "default",
+						Annotations: map[string]string{},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox-patch-ok", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(agentsv1alpha1.SandboxConditionPaused),
+							Status:             metav1.ConditionFalse,
+							Reason:             agentsv1alpha1.SandboxPausedReasonSetPause,
+							LastTransitionTime: now,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
+				if pausedCond == nil || pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonSetPause {
+					t.Errorf("Expected reason to remain SetPause after patch, got %v", pausedCond.Reason)
+				}
+			},
+		},
+		{
+			// pod 有 pause annotation 但 ContainersPaused 为 nil，应等待（pausing 状态），覆盖行 170-173
+			name: "pod has pause annotation but ContainersPaused is nil - should wait (pausing)",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        "test-sandbox",
+						Namespace:   "default",
+						Annotations: map[string]string{utils.PodAnnotationSandboxPause: utils.True},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(agentsv1alpha1.SandboxConditionPaused),
+							Status:             metav1.ConditionFalse,
+							Reason:             agentsv1alpha1.SandboxPausedReasonSetPause,
+							LastTransitionTime: now,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
+				if pausedCond == nil || pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonSetPause {
+					t.Errorf("Expected reason to remain SetPause while pausing, got %v", pausedCond.Reason)
+				}
+				if pausedCond.Status != metav1.ConditionFalse {
+					t.Errorf("Expected condition to remain False during pausing")
+				}
+			},
+		},
+		{
+			// case PausedSucceed: podCond 为 nil，什么都不做，覆盖行 179-182
+			name: "case PausedSucceed: ContainersPaused condition is nil - no action",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox",
+						Namespace: "default",
+					},
+					// 没有 ContainersPaused condition
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(agentsv1alpha1.SandboxConditionPaused),
+							Status:             metav1.ConditionTrue,
+							Reason:             SandboxPausedReasonPausedSucceed,
+							LastTransitionTime: now,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
+				if pausedCond == nil || pausedCond.Reason != SandboxPausedReasonPausedSucceed {
+					t.Errorf("Expected reason to remain PausedSucceed (no action), got %v", pausedCond.Reason)
+				}
+			},
+		},
+		{
+			// case PausedSucceed: PauseReleased → 底层实例已释放，需要删除 Pod，覆盖行 182-186
+			name: "case PausedSucceed: PauseReleased - should transition to DeletePod",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox",
+						Namespace: "default",
+					},
+					Status: corev1.PodStatus{
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodConditionType(utils.PodConditionContainersPaused),
+								Status: corev1.ConditionTrue,
+								Reason: utils.PodConditionReasonPauseReleased,
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(agentsv1alpha1.SandboxConditionPaused),
+							Status:             metav1.ConditionTrue,
+							Reason:             SandboxPausedReasonPausedSucceed,
+							LastTransitionTime: now,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
+				if pausedCond == nil || pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonDeletePod {
+					t.Errorf("Expected reason to be DeletePod after PauseReleased, got %v", pausedCond.Reason)
+				}
+			},
+		},
+		{
+			// case DeletePod: pod 正在删除中（DeletionTimestamp 不为零），应等待，覆盖行 200-203
+			name: "case DeletePod: pod is being deleted - should wait",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:              "test-sandbox",
+						Namespace:         "default",
+						DeletionTimestamp: &now,
+						Finalizers:        []string{"test.io/finalizer"},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(agentsv1alpha1.SandboxConditionPaused),
+							Status:             metav1.ConditionFalse,
+							Reason:             agentsv1alpha1.SandboxPausedReasonDeletePod,
+							LastTransitionTime: now,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
+				if pausedCond == nil || pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonDeletePod {
+					t.Errorf("Expected reason to remain DeletePod while waiting for deletion")
+				}
+				if pausedCond.Status != metav1.ConditionFalse {
+					t.Errorf("Expected condition to remain False while waiting")
+				}
+			},
+		},
+		{
+			// case DeletePod: pod 没有 ReserveInstance annotation，先 patch 再删除，覆盖行 205-218
+			name: "case DeletePod: pod without ReserveInstance - should patch then delete",
+			setupClient: func(c client.Client) {
+				_ = c.Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        "test-sandbox-reserve",
+						Namespace:   "default",
+						Annotations: map[string]string{},
+					},
+				})
+			},
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        "test-sandbox-reserve",
+						Namespace:   "default",
+						Annotations: map[string]string{}, // 没有 ReserveInstance
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox-reserve", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(agentsv1alpha1.SandboxConditionPaused),
+							Status:             metav1.ConditionFalse,
+							Reason:             agentsv1alpha1.SandboxPausedReasonDeletePod,
+							LastTransitionTime: now,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
+				if pausedCond == nil || pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonDeletePod {
+					t.Errorf("Expected reason to remain DeletePod, got %v", pausedCond.Reason)
+				}
+			},
+		},
+		{
+			// case DeletePod: pod 已有 ReserveInstance annotation，直接删除，覆盖行 218-223
+			name: "case DeletePod: pod has ReserveInstance - should delete pod directly",
+			setupClient: func(c client.Client) {
+				_ = c.Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-reserved",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationReserveInstance: utils.True,
+						},
+					},
+				})
+			},
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-reserved",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationReserveInstance: utils.True,
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox-reserved", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(agentsv1alpha1.SandboxConditionPaused),
+							Status:             metav1.ConditionFalse,
+							Reason:             agentsv1alpha1.SandboxPausedReasonDeletePod,
+							LastTransitionTime: now,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
+				if pausedCond == nil || pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonDeletePod {
+					t.Errorf("Expected reason to remain DeletePod, got %v", pausedCond.Reason)
 				}
 			},
 		},
@@ -1148,6 +1463,209 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 				}
 				if status.PodInfo.Annotations[utils.PodAnnotationPodRecreating] != utils.True {
 					t.Errorf("Expected recreating annotation to be true")
+				}
+			},
+		},
+		{
+			// pod.DeletionTimestamp 不为零，直接返回，覆盖行 232-234
+			name: "pod is being deleted (DeletionTimestamp set) - should return immediately",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:              "test-sandbox",
+						Namespace:         "default",
+						DeletionTimestamp: &metav1.Time{Time: time.Now()},
+						Finalizers:        []string{"test.io/finalizer"},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{Phase: agentsv1alpha1.SandboxResuming},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase != agentsv1alpha1.SandboxResuming {
+					t.Errorf("Expected phase to remain Resuming when pod is being deleted, got %v", status.Phase)
+				}
+			},
+		},
+		{
+			// 浅休眠场景：pod 有 SandboxPause annotation，应移除该 annotation，覆盖行 263-273
+			name: "pod has pause annotation (shallow sleep) - should remove pause annotation",
+			setupClient: func(c client.Client) {
+				_ = c.Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-shallow",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationSandboxPause: utils.True,
+						},
+					},
+				})
+			},
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-shallow",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationSandboxPause: utils.True,
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox-shallow", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase == agentsv1alpha1.SandboxRunning {
+					t.Errorf("Phase should not be Running while removing pause annotation")
+				}
+			},
+		},
+		{
+			// ResumeStageMismatch，已有 ReserveInstance annotation，直接删除 pod，覆盖行 277-297
+			name: "resumedCondition ResumeStageMismatch with ReserveInstance set - should delete pod",
+			setupClient: func(c client.Client) {
+				_ = c.Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-mismatch",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationReserveInstance: utils.True,
+						},
+					},
+				})
+			},
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-mismatch",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationReserveInstance: utils.True,
+						},
+					},
+					Status: corev1.PodStatus{
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodConditionType(utils.PodConditionContainersResumed),
+								Status: corev1.ConditionFalse,
+								Reason: utils.PodResumedReasonResumeStageMismatch,
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox-mismatch", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase == agentsv1alpha1.SandboxRunning {
+					t.Errorf("Phase should not be Running during ResumeStageMismatch handling")
+				}
+			},
+		},
+		{
+			// ResumeStageMismatch，没有 ReserveInstance annotation，先 patch 再删除，覆盖行 279-295
+			name: "resumedCondition ResumeStageMismatch without ReserveInstance - should patch then delete",
+			setupClient: func(c client.Client) {
+				_ = c.Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        "test-sandbox-mismatch-no-reserve",
+						Namespace:   "default",
+						Annotations: map[string]string{},
+					},
+				})
+			},
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        "test-sandbox-mismatch-no-reserve",
+						Namespace:   "default",
+						Annotations: map[string]string{}, // 没有 ReserveInstance
+					},
+					Status: corev1.PodStatus{
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodConditionType(utils.PodConditionContainersResumed),
+								Status: corev1.ConditionFalse,
+								Reason: utils.PodResumedReasonResumeStageMismatch,
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox-mismatch-no-reserve", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase == agentsv1alpha1.SandboxRunning {
+					t.Errorf("Phase should not be Running during ResumeStageMismatch handling")
+				}
+			},
+		},
+		{
+			// pod Running 但 pCond 为 nil，不应切换到 Running，覆盖行 302-304
+			name: "pod is running but pCond is nil - should not change phase",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox",
+						Namespace: "default",
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning,
+						// 没有 PodReady condition
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{Phase: agentsv1alpha1.SandboxResuming},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase == agentsv1alpha1.SandboxRunning {
+					t.Errorf("Phase should not be Running when pCond is nil")
+				}
+			},
+		},
+		{
+			// pod Running 但 pCond.Status == False，不应切换到 Running，覆盖行 302-304
+			name: "pod is running but pCond is False - should not change phase",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox",
+						Namespace: "default",
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning,
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodReady,
+								Status: corev1.ConditionFalse,
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{Phase: agentsv1alpha1.SandboxResuming},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase == agentsv1alpha1.SandboxRunning {
+					t.Errorf("Phase should not be Running when pCond is False")
 				}
 			},
 		},
@@ -1630,6 +2148,119 @@ func TestAcsControl_createPod(t *testing.T) {
 	}
 }
 
+func TestAcsControl_deletePodAndReserveInstance(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = agentsv1alpha1.AddToScheme(scheme)
+
+	tests := []struct {
+		name        string
+		pod         *corev1.Pod
+		setupClient func(client.Client)
+		wantErr     bool
+		validate    func(*testing.T, client.Client)
+	}{
+		{
+			// pod 没有 ReserveInstance annotation，先 patch 再删除
+			name: "pod without ReserveInstance - should patch then delete",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test-pod",
+					Namespace:   "default",
+					Annotations: map[string]string{},
+				},
+			},
+			setupClient: func(c client.Client) {
+				_ = c.Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        "test-pod",
+						Namespace:   "default",
+						Annotations: map[string]string{},
+					},
+				})
+			},
+			wantErr: false,
+			validate: func(t *testing.T, c client.Client) {
+				// Pod 应被删除（或打上 DeletionTimestamp）
+				pod := &corev1.Pod{}
+				err := c.Get(context.Background(), types.NamespacedName{Name: "test-pod", Namespace: "default"}, pod)
+				if err != nil && !errors.IsNotFound(err) {
+					t.Errorf("Unexpected error getting pod: %v", err)
+				}
+			},
+		},
+		{
+			// pod 已有 ReserveInstance annotation，直接删除（跳过 patch）
+			name: "pod with ReserveInstance already set - should delete directly",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-pod-reserved",
+					Namespace: "default",
+					Annotations: map[string]string{
+						utils.PodAnnotationReserveInstance: utils.True,
+					},
+				},
+			},
+			setupClient: func(c client.Client) {
+				_ = c.Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-pod-reserved",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationReserveInstance: utils.True,
+						},
+					},
+				})
+			},
+			wantErr: false,
+			validate: func(t *testing.T, c client.Client) {
+				pod := &corev1.Pod{}
+				err := c.Get(context.Background(), types.NamespacedName{Name: "test-pod-reserved", Namespace: "default"}, pod)
+				if err != nil && !errors.IsNotFound(err) {
+					t.Errorf("Unexpected error getting pod: %v", err)
+				}
+			},
+		},
+		{
+			// pod 不存在于 client，Delete 返回 NotFound，应忽略并返回 nil
+			name: "pod not found in client - should ignore NotFound and return nil",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-pod-not-exist",
+					Namespace: "default",
+					Annotations: map[string]string{
+						utils.PodAnnotationReserveInstance: utils.True,
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, c client.Client) {
+				// 什么都不做，仅验证 wantErr=false
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithScheme(scheme).Build()
+			if tt.setupClient != nil {
+				tt.setupClient(c)
+			}
+			control := NewAcsControl(c, record.NewFakeRecorder(10)).(*acsControl)
+			err := control.deletePodAndReserveInstance(context.Background(), tt.pod)
+			if tt.wantErr && err == nil {
+				t.Error("Expected error but got none")
+			}
+			if !tt.wantErr && err != nil {
+				t.Errorf("Unexpected error: %v", err)
+			}
+			if tt.validate != nil {
+				tt.validate(t, c)
+			}
+		})
+	}
+}
+
 func TestGenerateAcsPodFromSandbox(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
@@ -1676,6 +2307,10 @@ func TestGenerateAcsPodFromSandbox(t *testing.T) {
 				// No persistent content annotation
 				if _, ok := pod.Annotations[utils.PodAnnotationSandboxPersistentContent]; ok {
 					t.Errorf("Expected no persistent content annotation")
+				}
+				// hibernate mode annotation must be set
+				if pod.Annotations[utils.PodAnnotationPauseMode] != utils.PodAnnotationHibernateMode {
+					t.Errorf("Expected pause-mode annotation to be hibernate, got %s", pod.Annotations[utils.PodAnnotationPauseMode])
 				}
 			},
 		},
