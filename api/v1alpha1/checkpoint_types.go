@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -62,6 +63,35 @@ type CheckpointSpec struct {
 	// +kubebuilder:validation:Optional
 	// valid format: 30s, 30m, 30d
 	TtlAfterFinished *string `json:"ttlAfterFinished,omitempty"`
+
+	// Repository is checkpoint repository.
+	// +kubebuilder:validation:Optional
+	Repository *Repository `json:"repository,omitempty"`
+}
+
+// Repository describes information for the target of a Template.
+type Repository struct {
+	// Distributed indicates whether the template is uploaded to remote repository
+	//
+	// NOTE(current-implementation): In the initial phase, all Templates are considered
+	// distributed (i.e., this field will default to true, see the marker below).
+	// This state will change once we implement cluster-side metadata management
+	// capabilities for Templates, allowing for non-distributed(pending upload or creation) states.
+	// +optional
+	// +kubebuilder:default=true
+	Distributed bool `json:"distributed,omitempty"`
+
+	// Type defines the type of the template repository
+	Type string `json:"type"`
+
+	// Name defines the name of the template repository
+	Repository string `json:"repository"`
+
+	// PushSecret is a reference to secret in the same namespace to use for pushing Template.
+	// +optional
+	// +patchMergeKey=name
+	// +patchStrategy=merge
+	AuthSecret *corev1.LocalObjectReference `json:"authSecret,omitempty" patchStrategy:"merge" patchMergeKey:"name" protobuf:"bytes,15,rep,name=authSecret"`
 }
 
 // CheckpointStatus defines the observed state of Checkpoint.

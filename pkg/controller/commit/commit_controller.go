@@ -67,7 +67,7 @@ type CommitReconciler struct {
 }
 
 func Add(mgr manager.Manager) error {
-	if !utilfeature.DefaultFeatureGate.Enabled(features.CommitGate) && !discovery.DiscoverGVK(controllerKind) {
+	if !utilfeature.DefaultFeatureGate.Enabled(features.CommitGate) || !discovery.DiscoverGVK(controllerKind) {
 		return nil
 	}
 	commitController := &CommitReconciler{
