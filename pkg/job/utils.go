@@ -125,12 +125,6 @@ type ImageInfo struct {
 }
 
 func GetImageSizeInfo(imageRef string, imageInfo string) (*ImageInfo, error) {
-	parts := strings.Split(imageRef, "/")
-	imageID := parts[len(parts)-1]
-	if strings.Contains(imageID, ":") {
-		imageID = strings.Split(imageID, ":")[0]
-	}
-
 	lines := strings.Split(strings.TrimSpace(imageInfo), "\n")
 	for _, line := range lines {
 		var img ImageInfo
