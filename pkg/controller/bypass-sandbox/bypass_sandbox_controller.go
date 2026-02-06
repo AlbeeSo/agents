@@ -89,7 +89,7 @@ func (r *BypassPodReconciler) createSandbox(ctx context.Context, newPod *corev1.
 			},
 		},
 		Spec: agentsv1alpha1.SandboxSpec{
-			SandboxTemplate: agentsv1alpha1.SandboxTemplate{
+			EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
 				Template: &corev1.PodTemplateSpec{
 					ObjectMeta: clone.ObjectMeta,
 					Spec:       clone.Spec,

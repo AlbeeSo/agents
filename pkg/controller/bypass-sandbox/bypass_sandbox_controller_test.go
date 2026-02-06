@@ -140,7 +140,7 @@ func TestBypassPodReconciler_Reconcile(t *testing.T) {
 				},
 				Spec: agentsv1alpha1.SandboxSpec{
 					Paused: false,
-					SandboxTemplate: agentsv1alpha1.SandboxTemplate{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
 						Template: &corev1.PodTemplateSpec{
 							Spec: corev1.PodSpec{
 								Containers: []corev1.Container{
@@ -188,7 +188,7 @@ func TestBypassPodReconciler_Reconcile(t *testing.T) {
 				},
 				Spec: agentsv1alpha1.SandboxSpec{
 					Paused: true,
-					SandboxTemplate: agentsv1alpha1.SandboxTemplate{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
 						Template: &corev1.PodTemplateSpec{
 							Spec: corev1.PodSpec{
 								Containers: []corev1.Container{
@@ -236,7 +236,7 @@ func TestBypassPodReconciler_Reconcile(t *testing.T) {
 				},
 				Spec: agentsv1alpha1.SandboxSpec{
 					Paused: true,
-					SandboxTemplate: agentsv1alpha1.SandboxTemplate{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
 						Template: &corev1.PodTemplateSpec{
 							Spec: corev1.PodSpec{
 								Containers: []corev1.Container{
