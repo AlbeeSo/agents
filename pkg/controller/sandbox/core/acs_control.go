@@ -72,6 +72,35 @@ func (r *acsControl) EnsureSandboxRunning(ctx context.Context, args EnsureFuncAr
 			cond.LastTransitionTime = pCond.LastTransitionTime
 		}
 		utils.SetSandboxCondition(newStatus, *cond)
+		// resume pod 时需要使用 podInfo 来恢复一些重要的配置
+		// update sandbox status
+		newStatus.NodeName = pod.Spec.NodeName
+		newStatus.SandboxIp = pod.Status.PodIP
+		newStatus.PodInfo = agentsv1alpha1.PodInfo{
+			PodIP:    pod.Status.PodIP,
+			NodeName: pod.Spec.NodeName,
+			PodUID:   pod.UID,
+		}
+		// resume pod 时需要带上这些 annotations
+		newStatus.PodInfo.Annotations = map[string]string{
+			utils.PodAnnotationRecoverFromInstanceID: pod.Annotations[utils.PodAnnotationAcsInstanceId],
+			utils.PodAnnotationSourcePodUID:          string(pod.UID),
+			utils.PodAnnotationPodRecreating:         utils.True,
+		}
+		// store pod info in sandbox status
+		if content := configuration.GetSandboxResumeAcsPodPersistentContent(); content != nil {
+			for _, key := range content.AnnotationKeys {
+				if value, _ := pod.Annotations[key]; value != "" {
+					newStatus.PodInfo.Annotations[key] = value
+				}
+			}
+			newStatus.PodInfo.Labels = map[string]string{}
+			for _, key := range content.LabelKeys {
+				if value, _ := pod.Labels[key]; value != "" {
+					newStatus.PodInfo.Labels[key] = value
+				}
+			}
+		}
 	}
 	return nil
 }
