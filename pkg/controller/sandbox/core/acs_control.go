@@ -185,7 +185,7 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 	}
 
 	// paused 阶段将 ready 设置为 false
-	if rCond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionReady)); rCond.Status == metav1.ConditionTrue {
+	if rCond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionReady)); rCond != nil && rCond.Status == metav1.ConditionTrue {
 		rCond.Status = metav1.ConditionFalse
 		rCond.LastTransitionTime = metav1.Now()
 		utils.SetSandboxCondition(newStatus, *rCond)
@@ -308,7 +308,6 @@ func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFun
 	if pod == nil {
 		_, err = utils.PatchFinalizer(ctx, r.Client, box, utils.RemoveFinalizerOpType, utils.SandboxFinalizer)
 		if err != nil {
-			fmt.Println(err.Error())
 			logger.Error(err, "update sandbox finalizer failed")
 			return err
 		}

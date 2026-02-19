@@ -105,10 +105,10 @@ func validateSandboxSetSpec(spec agentsv1alpha1.SandboxSetSpec, fldPath *field.P
 	if spec.EmbeddedSandboxTemplate.Template != nil {
 		errList = append(errList, validateLabelsAndAnnotations(spec.Template.ObjectMeta, fldPath.Child("template"))...)
 		errList = append(errList, validateSandboxSetPodTemplateSpec(spec, fldPath)...)
-	}
-	// inner code
-	for _, validator := range extravalidation.GetExtraPodTemplateValidators() {
-		errList = append(errList, validator(*spec.Template, fldPath.Child("template"))...)
+		// inner code
+		for _, validator := range extravalidation.GetExtraPodTemplateValidators() {
+			errList = append(errList, validator(*spec.Template, fldPath.Child("template"))...)
+		}
 	}
 
 	if _, err := intstrutil.GetScaledValueFromIntOrPercent(
