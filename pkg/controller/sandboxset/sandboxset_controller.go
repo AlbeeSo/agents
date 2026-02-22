@@ -151,6 +151,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
+	// inner code
+	if sbs.Annotations[utils.SandboxSetAnnotationDisableCreateSandbox] == "true" {
+		return ctrl.Result{}, r.updateSandboxSetStatus(ctx, *newStatus, sbs)
+	}
+
 	var allErrors error
 	// Step 1: perform scale
 	start := time.Now()

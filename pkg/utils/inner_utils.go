@@ -54,6 +54,8 @@ const (
 	// acs image cache
 	PodAnnotationEnableAcsImageCacheNew = "image.alibabacloud.com/enable-image-cache"
 	PodAnnotationEnableAcsImageCacheOld = "registry.alibabacloud.com/enable-image-cache"
+	
+	SandboxSetAnnotationDisableCreateSandbox = "agents.kruise.io/disable-create-sandbox"
 )
 
 func InjectResumedPod(box *agentsv1alpha1.Sandbox, pod *corev1.Pod) {
