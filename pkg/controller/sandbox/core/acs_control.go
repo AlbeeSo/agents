@@ -273,10 +273,22 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 	}
 
 	if pod != nil && pod.Status.Phase == corev1.PodRunning {
-		newStatus.Phase = agentsv1alpha1.SandboxRunning
 		pCond := utils.GetPodCondition(&pod.Status, corev1.PodReady)
+		if pCond == nil || pCond.Status == corev1.ConditionFalse {
+			return nil
+		}
+		// only pod ready, sandbox transfer to running phase
+		newStatus.Phase = agentsv1alpha1.SandboxRunning
 		rCond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionReady))
-		if pCond != nil && string(pCond.Status) != string(rCond.Status) {
+		if rCond == nil {
+			rCond = &metav1.Condition{
+				Type:               string(agentsv1alpha1.SandboxConditionReady),
+				Status:             metav1.ConditionFalse,
+				LastTransitionTime: metav1.Now(),
+				Reason:             agentsv1alpha1.SandboxReadyReasonPodReady,
+			}
+		}
+		if string(pCond.Status) != string(rCond.Status) {
 			rCond.Status = metav1.ConditionStatus(pCond.Status)
 			rCond.LastTransitionTime = pCond.LastTransitionTime
 		}

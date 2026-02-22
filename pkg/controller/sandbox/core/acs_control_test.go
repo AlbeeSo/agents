@@ -234,6 +234,86 @@ func TestAcsControl_EnsureSandboxRunning(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "bypass sandbox pod should set running phase immediately",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-bypass",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationEnablePaused: utils.True,
+						},
+						Labels: map[string]string{
+							utils.PodLabelEnableAutoCreateSandbox: utils.True,
+						},
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodPending, // Even if pending, bypass pods should become running
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodConditionType(utils.PodConditionContainersPaused),
+								Status: corev1.ConditionTrue,
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-bypass",
+						Namespace: "default",
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase != agentsv1alpha1.SandboxRunning {
+					t.Errorf("Expected bypass sandbox to be Running, got %v", status.Phase)
+				}
+			},
+		},
+		{
+			name: "pod ready condition change should update sandbox condition",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-ready-change",
+						Namespace: "default",
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning,
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodReady,
+								Status: corev1.ConditionFalse, // Ready status changes to False
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-ready-change",
+						Namespace: "default",
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:   string(agentsv1alpha1.SandboxConditionReady),
+							Status: metav1.ConditionTrue, // Was True before
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				readyCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionReady))
+				if readyCond == nil || readyCond.Status != metav1.ConditionFalse {
+					t.Error("Sandbox Ready condition should be updated to False")
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -898,6 +978,62 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 			},
 		},
 		{
+			name: "pod is running and ready, no existing ready condition should create new one",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-no-condition",
+						Namespace: "default",
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning,
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodReady,
+								Status: corev1.ConditionTrue,
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-no-condition",
+						Namespace: "default",
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					// No Ready condition exists - this will trigger the code path on line 283-290
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase != agentsv1alpha1.SandboxRunning {
+					t.Errorf("Expected phase to be Running, got %v", status.Phase)
+				}
+
+				// Check Ready condition was created
+				readyCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionReady))
+				if readyCond == nil {
+					t.Error("Ready condition should be created when it doesn't exist")
+					return
+				}
+
+				// Verify the newly created condition has the correct properties
+				if readyCond.Type != string(agentsv1alpha1.SandboxConditionReady) {
+					t.Errorf("Expected Type to be SandboxConditionReady, got %v", readyCond.Type)
+				}
+
+				// The condition should be updated to True based on pod ready status
+				if readyCond.Status != metav1.ConditionTrue {
+					t.Errorf("Expected Status to be True, got %v", readyCond.Status)
+				}
+
+				if readyCond.Reason != agentsv1alpha1.SandboxReadyReasonPodReady {
+					t.Errorf("Expected Reason to be PodReady, got %v", readyCond.Reason)
+				}
+			},
+		},
+		{
 			name: "recreating pod should trigger resume logic",
 			args: EnsureFuncArgs{
 				Pod: &corev1.Pod{
@@ -1133,6 +1269,213 @@ func TestAcsControl_EnsureSandboxTerminated(t *testing.T) {
 	}
 }
 
+func TestAcsControl_createPod(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = agentsv1alpha1.AddToScheme(scheme)
+
+	tests := []struct {
+		name     string
+		box      *agentsv1alpha1.Sandbox
+		status   *agentsv1alpha1.SandboxStatus
+		wantErr  bool
+		validate func(*testing.T, *corev1.Pod)
+	}{
+		{
+			name: "basic pod creation",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+					UID:       "test-uid",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							ObjectMeta: metav1.ObjectMeta{
+								Labels: map[string]string{
+									"app": "test",
+								},
+								Annotations: map[string]string{
+									"key": "value",
+								},
+							},
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name:  "nginx",
+										Image: "nginx:latest",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			status: &agentsv1alpha1.SandboxStatus{
+				UpdateRevision: "test-revision",
+			},
+			wantErr: false,
+			validate: func(t *testing.T, pod *corev1.Pod) {
+				if pod.Annotations[utils.PodAnnotationCreatedBy] != utils.CreatedBySandbox {
+					t.Errorf("Expected created-by annotation to be sandbox")
+				}
+				if pod.Annotations[utils.PodAnnotationEnablePaused] != utils.True {
+					t.Errorf("Expected enable-paused annotation to be true")
+				}
+				if pod.Labels[agentsv1alpha1.PodLabelTemplateHash] != "test-revision" {
+					t.Errorf("Expected template hash label to be test-revision")
+				}
+				if pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken != false {
+					t.Errorf("Expected AutomountServiceAccountToken to be false")
+				}
+			},
+		},
+		{
+			name: "pod with persistent contents",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+					UID:       "test-uid",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					PersistentContents: []string{"/data", "/config"},
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name:  "nginx",
+										Image: "nginx:latest",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			status: &agentsv1alpha1.SandboxStatus{
+				UpdateRevision: "test-revision",
+			},
+			wantErr: false,
+			validate: func(t *testing.T, pod *corev1.Pod) {
+				if pod.Annotations[utils.PodAnnotationSandboxPersistentContent] != "/data,/config" {
+					t.Errorf("Expected persistent content annotation to be /data,/config")
+				}
+			},
+		},
+		{
+			name: "resuming sandbox should inject resumed pod",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+					UID:       "test-uid",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name:  "nginx",
+										Image: "nginx:latest",
+									},
+								},
+							},
+						},
+					},
+				},
+				Status: agentsv1alpha1.SandboxStatus{
+					PodInfo: agentsv1alpha1.PodInfo{
+						Annotations: map[string]string{
+							"resume-key": "resume-value",
+						},
+						NodeName: "test-node",
+					},
+				},
+			},
+			status: &agentsv1alpha1.SandboxStatus{
+				UpdateRevision: "test-revision",
+				Phase:          agentsv1alpha1.SandboxResuming,
+				PodInfo: agentsv1alpha1.PodInfo{
+					Annotations: map[string]string{
+						"resume-key": "resume-value",
+					},
+					NodeName: "test-node",
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, pod *corev1.Pod) {
+				if pod.Annotations["resume-key"] != "resume-value" {
+					t.Errorf("Expected resume annotation to be injected, got annotations: %v", pod.Annotations)
+				}
+				if pod.Spec.NodeName != "test-node" {
+					t.Errorf("Expected NodeName to be test-node, got %v", pod.Spec.NodeName)
+				}
+			},
+		},
+		{
+			name: "disabled pod creation should return nil",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+					Annotations: map[string]string{
+						utils.SandboxAnnotationDisablePodCreation: utils.True,
+					},
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{Name: "nginx", Image: "nginx:latest"},
+								},
+							},
+						},
+					},
+				},
+			},
+			status: &agentsv1alpha1.SandboxStatus{
+				UpdateRevision: "test-revision",
+			},
+			wantErr: false,
+			validate: func(t *testing.T, pod *corev1.Pod) {
+				// Pod should be nil
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := fake.NewClientBuilder().WithScheme(scheme).Build()
+			control := NewAcsControl(client, record.NewFakeRecorder(10)).(*acsControl)
+
+			ctx := context.Background()
+			pod, err := control.createPod(ctx, tt.box, tt.status)
+
+			if (err != nil) != tt.wantErr {
+				t.Errorf("createPod() error = %v, wantErr %v", err, tt.wantErr)
+				return
+			}
+
+			// For disabled pod creation case
+			if tt.box.Annotations[utils.SandboxAnnotationDisablePodCreation] == utils.True {
+				if pod != nil {
+					t.Errorf("Expected pod to be nil when creation is disabled")
+				}
+				return
+			}
+
+			if tt.validate != nil && pod != nil {
+				tt.validate(t, pod)
+			}
+		})
+	}
+}
+
 func TestAcsGeneratePatchBodyFunc(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1203,6 +1546,75 @@ func TestAcsGeneratePatchBodyFunc(t *testing.T) {
 			},
 			expected: `{"metadata":{"annotations":{"apps.kruise.io/in-place-update-state":"{\"revision\":\"test-revision\",\"updateTimestamp\":null,\"lastContainerStatuses\":{\"test\":{\"imageID\":\"docker://nginx@sha256:abc123\"}},\"updateImages\":true}","ops.alibabacloud.com/enable-acs-imagecache-old":"true","ops.alibabacloud.com/enable-acs-imagecache-new":"true"},"labels":{"agents.kruise.io/pod-template-hash":"test-revision"}},"spec":{"containers":[{"name":"test","image":"nginx:1.21"}]}}`,
 		},
+		{
+			name: "multiple containers with different images",
+			opts: inplaceupdate.InPlaceUpdateOptions{
+				Box: &agentsv1alpha1.Sandbox{
+					Spec: agentsv1alpha1.SandboxSpec{
+						EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+							Template: &corev1.PodTemplateSpec{
+								Spec: corev1.PodSpec{
+									Containers: []corev1.Container{
+										{Name: "nginx", Image: "nginx:1.21"},
+										{Name: "redis", Image: "redis:7.0"},
+									},
+								},
+							},
+						},
+					},
+				},
+				Pod: &corev1.Pod{
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{
+							{Name: "nginx", Image: "nginx:1.20"},
+							{Name: "redis", Image: "redis:6.0"},
+						},
+					},
+					Status: corev1.PodStatus{
+						ContainerStatuses: []corev1.ContainerStatus{
+							{Name: "nginx", ImageID: "docker://nginx@sha256:abc123"},
+							{Name: "redis", ImageID: "docker://redis@sha256:def456"},
+						},
+					},
+				},
+				Revision: "test-revision-2",
+			},
+			expected: `multiple`, // Should have multiple containers in patch
+		},
+		{
+			name: "container not found in sandbox template",
+			opts: inplaceupdate.InPlaceUpdateOptions{
+				Box: &agentsv1alpha1.Sandbox{
+					Spec: agentsv1alpha1.SandboxSpec{
+						EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+							Template: &corev1.PodTemplateSpec{
+								Spec: corev1.PodSpec{
+									Containers: []corev1.Container{
+										{Name: "nginx", Image: "nginx:1.21"},
+									},
+								},
+							},
+						},
+					},
+				},
+				Pod: &corev1.Pod{
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{
+							{Name: "nginx", Image: "nginx:1.20"},
+							{Name: "unknown", Image: "unknown:1.0"},
+						},
+					},
+					Status: corev1.PodStatus{
+						ContainerStatuses: []corev1.ContainerStatus{
+							{Name: "nginx", ImageID: "docker://nginx@sha256:abc123"},
+							{Name: "unknown", ImageID: "docker://unknown@sha256:xyz789"},
+						},
+					},
+				},
+				Revision: "test-revision",
+			},
+			expected: `only-nginx`, // Should only patch nginx, not unknown container
+		},
 	}
 
 	for _, tt := range tests {
@@ -1214,6 +1626,28 @@ func TestAcsGeneratePatchBodyFunc(t *testing.T) {
 			if tt.expected == "" {
 				if result != "" {
 					t.Errorf("Expected empty string, got %v", result)
+				}
+			} else if tt.expected == "multiple" {
+				// Check for multiple containers
+				if !strings.Contains(result, `"name":"nginx"`) {
+					t.Error("Result should contain nginx container")
+				}
+				if !strings.Contains(result, `"name":"redis"`) {
+					t.Error("Result should contain redis container")
+				}
+				if !strings.Contains(result, `"image":"nginx:1.21"`) {
+					t.Error("Result should contain updated nginx image")
+				}
+				if !strings.Contains(result, `"image":"redis:7.0"`) {
+					t.Error("Result should contain updated redis image")
+				}
+			} else if tt.expected == "only-nginx" {
+				// Check that only nginx is patched
+				if !strings.Contains(result, `"name":"nginx"`) {
+					t.Error("Result should contain nginx container")
+				}
+				if strings.Contains(result, `"name":"unknown"`) {
+					t.Error("Result should not contain unknown container")
 				}
 			} else {
 				// Check that result contains key elements
