@@ -16,9 +16,9 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
-	"github.com/openkruise/agents/pkg/sandbox-manager/consts"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/configuration"
+	"github.com/openkruise/agents/pkg/utils/expectations"
 	"github.com/openkruise/agents/pkg/utils/inplaceupdate"
 )
 
@@ -72,6 +72,13 @@ func (r *acsControl) EnsureSandboxRunning(ctx context.Context, args EnsureFuncAr
 			cond.LastTransitionTime = pCond.LastTransitionTime
 		}
 		utils.SetSandboxCondition(newStatus, *cond)
+		updateCond := metav1.Condition{
+			Type:               string(agentsv1alpha1.SandboxConditionInplaceUpdate),
+			Status:             metav1.ConditionTrue,
+			Reason:             agentsv1alpha1.SandboxInplaceUpdateReasonSucceeded,
+			LastTransitionTime: metav1.Now(),
+		}
+		utils.SetSandboxCondition(newStatus, updateCond)
 		// resume pod 时需要使用 podInfo 来恢复一些重要的配置
 		// update sandbox status
 		newStatus.NodeName = pod.Spec.NodeName
@@ -323,7 +330,7 @@ func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFun
 			logger.Error(err, "update sandbox finalizer failed")
 			return err
 		}
-		logger.V(consts.DebugLogLevel).Info("remove sandbox finalizer success")
+		logger.Info("remove sandbox finalizer success")
 		return nil
 	} else if !pod.DeletionTimestamp.IsZero() {
 		logger.Info("Pod is in deleting, and wait a moment")
@@ -378,8 +385,10 @@ func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox,
 	if newStatus.Phase == agentsv1alpha1.SandboxResuming {
 		utils.InjectResumedPod(box, pod)
 	}
+	ScaleExpectation.ExpectScale(GetControllerKey(box), expectations.Create, box.Name)
 	err := r.Create(ctx, pod)
 	if err != nil {
+		ScaleExpectation.ObserveScale(GetControllerKey(box), expectations.Create, box.Name)
 		logger.Error(err, "create pod failed")
 		return nil, err
 	}

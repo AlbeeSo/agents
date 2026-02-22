@@ -112,6 +112,11 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (cr
 	box := &agentsv1alpha1.Sandbox{}
 	err = r.Get(ctx, req.NamespacedName, box)
 	if err != nil {
+		// inner code, 先创建 pod 再创建 sandbox 的模式
+		if errors.IsNotFound(err) && isAutoCreateSandboxPod(pod) {
+			return reconcile.Result{}, r.createSandboxFromPod(ctx, pod)
+		}
+
 		if errors.IsNotFound(err) {
 			box.Namespace = req.NamespacedName.Namespace
 			box.Name = req.NamespacedName.Name
