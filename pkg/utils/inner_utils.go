@@ -28,9 +28,6 @@ const (
 	PodAnnotationRecoverFromInstanceID    = "ops.alibabacloud.com/recover-from-instance-id"
 	PodAnnotationSandboxPersistentContent = "ops.alibabacloud.com/sandbox-persistent-contents"
 
-	PodConditionContainersPaused  = "ContainersPaused"
-	PodConditionContainersResumed = "ContainersResumed"
-
 	// SandboxAnnotationEnableVKDeleteInstance 用于标识是否需要 VK 来处理 sandbox deletion 事件
 	SandboxAnnotationEnableVKDeleteInstance = "alibabacloud.com/enable-vk-delete-instance"
 	// PodLabelEnableAutoCreateSandbox is used to select pods that will be processed by the bypass-sandbox webhook
