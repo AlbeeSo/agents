@@ -27,13 +27,6 @@ func init() {
 	}
 }
 
-var (
-	sandboxControllerKind                = v1alpha1.GroupVersion.WithKind("Sandbox")
-	PodAnnotationEnableAutoCreateSandbox = "alibabacloud.com/enable-auto-create-sandbox"
-	PodAnnotationPauseTime               = "alibabacloud.com/pause-timestamp"
-	PodAnnotationShutdownTime            = "alibabacloud.com/shutdown-timestamp"
-)
-
 // createPodInsteadOfSandbox is copied from acsControl of Sandbox Controller
 func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, client *clients.ClientSet) (*v1alpha1.Sandbox, error) {
 	logger := klog.FromContext(ctx)
@@ -60,17 +53,17 @@ func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, clien
 	}
 	pod.Annotations[utils.PodAnnotationCreatedBy] = utils.CreatedBySandbox
 	pod.Annotations[utils.PodAnnotationEnablePaused] = utils.True
-	pod.Annotations[PodAnnotationEnableAutoCreateSandbox] = utils.True
+	pod.Annotations[utils.PodAnnotationEnableAutoCreateSandbox] = utils.True
 	if len(box.Spec.PersistentContents) > 0 {
 		contents := strings.Join(box.Spec.PersistentContents, ",")
 		pod.Annotations[utils.PodAnnotationSandboxPersistentContent] = contents
 	}
 	timeoutOpts := getTimeoutFromSandbox(box)
 	if !timeoutOpts.PauseTime.IsZero() {
-		pod.Annotations[PodAnnotationPauseTime] = strconv.FormatInt(timeoutOpts.PauseTime.UnixNano(), 10)
+		pod.Annotations[utils.PodAnnotationPauseTime] = strconv.FormatInt(timeoutOpts.PauseTime.UnixNano(), 10)
 	}
 	if !timeoutOpts.ShutdownTime.IsZero() {
-		pod.Annotations[PodAnnotationShutdownTime] = strconv.FormatInt(timeoutOpts.ShutdownTime.UnixNano(), 10)
+		pod.Annotations[utils.PodAnnotationShutdownTime] = strconv.FormatInt(timeoutOpts.ShutdownTime.UnixNano(), 10)
 	}
 	if pod.Labels == nil {
 		pod.Labels = map[string]string{}
