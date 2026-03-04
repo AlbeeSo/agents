@@ -17,6 +17,7 @@ import (
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/utils"
+	"github.com/openkruise/agents/pkg/utils/configuration"
 	"github.com/openkruise/agents/pkg/utils/inplaceupdate"
 )
 
@@ -1061,6 +1062,95 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 				// The logic should attempt to resume the pod
 			},
 		},
+		{
+			name: "pod is running and ready, updateSandboxPodInfo should update podInfo",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox",
+						Namespace: "default",
+						UID:       "3c85db8a-d302-4b8b-a78c-851d2ad9d66f",
+						Annotations: map[string]string{
+							utils.PodAnnotationAcsInstanceId: "acs-j6c00987hcyv45lqc402",
+							utils.PodAnnotationEnablePaused:  "true",
+							"ProviderCreate":                 "done",
+							"alibabacloud.com/cpu-vendors":   "intel",
+							"alibabacloud.com/pod-ephemeral-storage": "30Gi",
+							"topology.kubernetes.io/region":  "cn-hongkong",
+							"topology.kubernetes.io/zone":    "cn-hongkong-c",
+						},
+						Labels: map[string]string{
+							"alibabacloud.com/compute-class": "general-purpose",
+							"alibabacloud.com/compute-qos":  "default",
+						},
+					},
+					Spec: corev1.PodSpec{
+						NodeName: "virtual-kubelet-cn-hongkong-c",
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning,
+						PodIP: "192.168.1.98",
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodReady,
+								Status: corev1.ConditionTrue,
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox",
+						Namespace: "default",
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:   string(agentsv1alpha1.SandboxConditionReady),
+							Status: metav1.ConditionFalse,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				// Phase should be updated to Running
+				if status.Phase != agentsv1alpha1.SandboxRunning {
+					t.Errorf("Expected phase to be Running, got %v", status.Phase)
+				}
+
+				// updateSandboxPodInfo should have updated NodeName and SandboxIp
+				if status.NodeName != "virtual-kubelet-cn-hongkong-c" {
+					t.Errorf("Expected NodeName to be virtual-kubelet-cn-hongkong-c, got %s", status.NodeName)
+				}
+				if status.SandboxIp != "192.168.1.98" {
+					t.Errorf("Expected SandboxIp to be 192.168.1.98, got %s", status.SandboxIp)
+				}
+
+				// updateSandboxPodInfo should have updated PodInfo
+				if status.PodInfo.PodIP != "192.168.1.98" {
+					t.Errorf("Expected PodInfo.PodIP to be 192.168.1.98, got %s", status.PodInfo.PodIP)
+				}
+				if status.PodInfo.NodeName != "virtual-kubelet-cn-hongkong-c" {
+					t.Errorf("Expected PodInfo.NodeName to be virtual-kubelet-cn-hongkong-c, got %s", status.PodInfo.NodeName)
+				}
+				if string(status.PodInfo.PodUID) != "3c85db8a-d302-4b8b-a78c-851d2ad9d66f" {
+					t.Errorf("Expected PodInfo.PodUID to be 3c85db8a-d302-4b8b-a78c-851d2ad9d66f, got %s", status.PodInfo.PodUID)
+				}
+
+				// updateSandboxPodInfo should have set the resume annotations
+				if status.PodInfo.Annotations[utils.PodAnnotationRecoverFromInstanceID] != "acs-j6c00987hcyv45lqc402" {
+					t.Errorf("Expected recover-from-instance-id to be acs-j6c00987hcyv45lqc402, got %s", status.PodInfo.Annotations[utils.PodAnnotationRecoverFromInstanceID])
+				}
+				if status.PodInfo.Annotations[utils.PodAnnotationSourcePodUID] != "3c85db8a-d302-4b8b-a78c-851d2ad9d66f" {
+					t.Errorf("Expected source-pod-uid to be 3c85db8a-d302-4b8b-a78c-851d2ad9d66f, got %s", status.PodInfo.Annotations[utils.PodAnnotationSourcePodUID])
+				}
+				if status.PodInfo.Annotations[utils.PodAnnotationPodRecreating] != utils.True {
+					t.Errorf("Expected recreating annotation to be true")
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -1663,6 +1753,231 @@ func TestAcsGeneratePatchBodyFunc(t *testing.T) {
 				if !strings.Contains(result, `\"updateImages\":true`) {
 					t.Error("Result should indicate image update")
 				}
+			}
+		})
+	}
+}
+
+func TestUpdateSandboxPodInfo(t *testing.T) {
+	tests := []struct {
+		name           string
+		pod            *corev1.Pod
+		initialStatus  *agentsv1alpha1.SandboxStatus
+		configContent  *configuration.SandboxResumeAcsPodPersistentContent
+		validate       func(*testing.T, *agentsv1alpha1.SandboxStatus)
+	}{
+		{
+			name: "basic update without configuration",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-pod",
+					Namespace: "default",
+					UID:       "test-uid-123",
+					Annotations: map[string]string{
+						utils.PodAnnotationAcsInstanceId: "acs-instance-id",
+					},
+				},
+				Spec: corev1.PodSpec{
+					NodeName: "test-node",
+				},
+				Status: corev1.PodStatus{
+					PodIP: "10.0.0.1",
+				},
+			},
+			initialStatus: &agentsv1alpha1.SandboxStatus{},
+			configContent: nil,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.NodeName != "test-node" {
+					t.Errorf("Expected NodeName to be test-node, got %s", status.NodeName)
+				}
+				if status.SandboxIp != "10.0.0.1" {
+					t.Errorf("Expected SandboxIp to be 10.0.0.1, got %s", status.SandboxIp)
+				}
+				if status.PodInfo.PodIP != "10.0.0.1" {
+					t.Errorf("Expected PodInfo.PodIP to be 10.0.0.1, got %s", status.PodInfo.PodIP)
+				}
+				if status.PodInfo.NodeName != "test-node" {
+					t.Errorf("Expected PodInfo.NodeName to be test-node, got %s", status.PodInfo.NodeName)
+				}
+				if string(status.PodInfo.PodUID) != "test-uid-123" {
+					t.Errorf("Expected PodInfo.PodUID to be test-uid-123, got %s", status.PodInfo.PodUID)
+				}
+				if status.PodInfo.Annotations[utils.PodAnnotationRecoverFromInstanceID] != "acs-instance-id" {
+					t.Errorf("Expected RecoverFromInstanceID annotation to be set")
+				}
+				if status.PodInfo.Annotations[utils.PodAnnotationSourcePodUID] != "test-uid-123" {
+					t.Errorf("Expected SourcePodUID annotation to be set")
+				}
+				if status.PodInfo.Annotations[utils.PodAnnotationPodRecreating] != utils.True {
+					t.Errorf("Expected PodRecreating annotation to be true")
+				}
+			},
+		},
+		{
+			name: "update with configuration - annotations and labels",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-pod",
+					Namespace: "default",
+					UID:       "3c85db8a-d302-4b8b-a78c-851d2ad9d66f",
+					Annotations: map[string]string{
+						utils.PodAnnotationAcsInstanceId:  "acs-j6c00987hcyv45lqc402",
+						utils.PodAnnotationEnablePaused:   "true",
+						"ProviderCreate":                  "done",
+						"alibabacloud.com/cpu-vendors":    "intel",
+						"alibabacloud.com/pod-ephemeral-storage": "30Gi",
+						"alibabacloud.com/pod-use-spec":   "1-2Gi",
+						"alibabacloud.com/required-timezone": "Asia/Shanghai",
+						"alibabacloud.com/schedule-result": "finished",
+						"kubernetes.io/pod-stream-port":   "10250",
+						"kubernetes.io/resource-type":     "serverless",
+						"topology.kubernetes.io/region":   "cn-hongkong",
+						"topology.kubernetes.io/zone":     "cn-hongkong-c",
+						"non-persistent-annotation":       "should-be-ignored",
+					},
+					Labels: map[string]string{
+						"alibabacloud.com/compute-class": "general-purpose",
+						"alibabacloud.com/compute-qos":  "default",
+						"non-persistent-label":          "should-be-ignored",
+					},
+				},
+				Spec: corev1.PodSpec{
+					NodeName: "virtual-kubelet-cn-hongkong-c",
+				},
+				Status: corev1.PodStatus{
+					PodIP: "192.168.1.98",
+				},
+			},
+			initialStatus: &agentsv1alpha1.SandboxStatus{},
+			configContent: &configuration.SandboxResumeAcsPodPersistentContent{
+				AnnotationKeys: []string{
+					"ProviderCreate",
+					"alibabacloud.com/cpu-vendors",
+					utils.PodAnnotationAcsInstanceId,
+					"alibabacloud.com/pod-ephemeral-storage",
+					"alibabacloud.com/pod-use-spec",
+					"alibabacloud.com/required-timezone",
+					"alibabacloud.com/schedule-result",
+					"kubernetes.io/pod-stream-port",
+					"kubernetes.io/resource-type",
+					utils.PodAnnotationEnablePaused,
+					"topology.kubernetes.io/region",
+					"topology.kubernetes.io/zone",
+				},
+				LabelKeys: []string{
+					"alibabacloud.com/compute-class",
+					"alibabacloud.com/compute-qos",
+				},
+			},
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				// Check basic fields
+				if status.NodeName != "virtual-kubelet-cn-hongkong-c" {
+					t.Errorf("Expected NodeName to be virtual-kubelet-cn-hongkong-c, got %s", status.NodeName)
+				}
+				if status.SandboxIp != "192.168.1.98" {
+					t.Errorf("Expected SandboxIp to be 192.168.1.98, got %s", status.SandboxIp)
+				}
+				if string(status.PodInfo.PodUID) != "3c85db8a-d302-4b8b-a78c-851d2ad9d66f" {
+					t.Errorf("Expected PodInfo.PodUID to be 3c85db8a-d302-4b8b-a78c-851d2ad9d66f, got %s", status.PodInfo.PodUID)
+				}
+
+				// Check default resume annotations (set directly by updateSandboxPodInfo)
+				if status.PodInfo.Annotations[utils.PodAnnotationRecoverFromInstanceID] != "acs-j6c00987hcyv45lqc402" {
+					t.Errorf("Expected recover-from-instance-id to be acs-j6c00987hcyv45lqc402, got %s", status.PodInfo.Annotations[utils.PodAnnotationRecoverFromInstanceID])
+				}
+				if status.PodInfo.Annotations[utils.PodAnnotationSourcePodUID] != "3c85db8a-d302-4b8b-a78c-851d2ad9d66f" {
+					t.Errorf("Expected source-pod-uid to be 3c85db8a-d302-4b8b-a78c-851d2ad9d66f, got %s", status.PodInfo.Annotations[utils.PodAnnotationSourcePodUID])
+				}
+				if status.PodInfo.Annotations[utils.PodAnnotationPodRecreating] != utils.True {
+					t.Errorf("Expected recreating annotation to be true")
+				}
+
+				// Check persistent annotations from config
+				if status.PodInfo.Annotations["ProviderCreate"] != "done" {
+					t.Errorf("Expected ProviderCreate to be done, got %s", status.PodInfo.Annotations["ProviderCreate"])
+				}
+				if status.PodInfo.Annotations["alibabacloud.com/cpu-vendors"] != "intel" {
+					t.Errorf("Expected cpu-vendors to be intel, got %s", status.PodInfo.Annotations["alibabacloud.com/cpu-vendors"])
+				}
+				if status.PodInfo.Annotations[utils.PodAnnotationAcsInstanceId] != "acs-j6c00987hcyv45lqc402" {
+					t.Errorf("Expected instance-id to be acs-j6c00987hcyv45lqc402, got %s", status.PodInfo.Annotations[utils.PodAnnotationAcsInstanceId])
+				}
+				if status.PodInfo.Annotations["alibabacloud.com/pod-ephemeral-storage"] != "30Gi" {
+					t.Errorf("Expected pod-ephemeral-storage to be 30Gi, got %s", status.PodInfo.Annotations["alibabacloud.com/pod-ephemeral-storage"])
+				}
+				if status.PodInfo.Annotations["topology.kubernetes.io/region"] != "cn-hongkong" {
+					t.Errorf("Expected region to be cn-hongkong, got %s", status.PodInfo.Annotations["topology.kubernetes.io/region"])
+				}
+				if status.PodInfo.Annotations["topology.kubernetes.io/zone"] != "cn-hongkong-c" {
+					t.Errorf("Expected zone to be cn-hongkong-c, got %s", status.PodInfo.Annotations["topology.kubernetes.io/zone"])
+				}
+
+				// Check non-persistent annotation should not be included
+				if _, ok := status.PodInfo.Annotations["non-persistent-annotation"]; ok {
+					t.Errorf("Non-persistent annotation should not be included")
+				}
+
+				// Check persistent labels from config
+				if status.PodInfo.Labels["alibabacloud.com/compute-class"] != "general-purpose" {
+					t.Errorf("Expected compute-class to be general-purpose, got %s", status.PodInfo.Labels["alibabacloud.com/compute-class"])
+				}
+				if status.PodInfo.Labels["alibabacloud.com/compute-qos"] != "default" {
+					t.Errorf("Expected compute-qos to be default, got %s", status.PodInfo.Labels["alibabacloud.com/compute-qos"])
+				}
+
+				// Check non-persistent label should not be included
+				if _, ok := status.PodInfo.Labels["non-persistent-label"]; ok {
+					t.Errorf("Non-persistent label should not be included")
+				}
+			},
+		},
+		{
+			name: "update with empty configuration",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-pod",
+					Namespace: "default",
+					UID:       "test-uid-789",
+					Annotations: map[string]string{
+						utils.PodAnnotationAcsInstanceId: "acs-instance-id",
+					},
+				},
+				Spec: corev1.PodSpec{
+					NodeName: "test-node-3",
+				},
+				Status: corev1.PodStatus{
+					PodIP: "10.0.0.3",
+				},
+			},
+			initialStatus: &agentsv1alpha1.SandboxStatus{},
+			configContent: &configuration.SandboxResumeAcsPodPersistentContent{
+				AnnotationKeys: []string{},
+				LabelKeys:      []string{},
+			},
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.NodeName != "test-node-3" {
+					t.Errorf("Expected NodeName to be test-node-3, got %s", status.NodeName)
+				}
+				// Labels map should be initialized even if empty
+				if status.PodInfo.Labels == nil {
+					t.Errorf("Expected PodInfo.Labels to be initialized")
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Set up configuration for test
+			configuration.SetSandboxResumeAcsPodPersistentContentForTest(tt.configContent)
+			defer configuration.SetSandboxResumeAcsPodPersistentContentForTest(nil)
+
+			// Call the function
+			updateSandboxPodInfo(tt.pod, tt.initialStatus)
+
+			// Validate results
+			if tt.validate != nil {
+				tt.validate(t, tt.initialStatus)
 			}
 		})
 	}

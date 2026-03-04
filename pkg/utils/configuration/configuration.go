@@ -86,3 +86,13 @@ func GetSandboxResumeAcsPodPersistentContent() *SandboxResumeAcsPodPersistentCon
 	}
 	return nil
 }
+
+// SetSandboxResumeAcsPodPersistentContentForTest sets the configuration for testing purposes.
+// This function should only be used in tests.
+func SetSandboxResumeAcsPodPersistentContentForTest(content *SandboxResumeAcsPodPersistentContent) {
+	if content == nil {
+		delete(sandboxConfigurations, SandboxResumeAcsPodPersistentContentKey)
+	} else {
+		sandboxConfigurations[SandboxResumeAcsPodPersistentContentKey] = content
+	}
+}

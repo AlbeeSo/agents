@@ -79,35 +79,7 @@ func (r *acsControl) EnsureSandboxRunning(ctx context.Context, args EnsureFuncAr
 			LastTransitionTime: metav1.Now(),
 		}
 		utils.SetSandboxCondition(newStatus, updateCond)
-		// resume pod 时需要使用 podInfo 来恢复一些重要的配置
-		// update sandbox status
-		newStatus.NodeName = pod.Spec.NodeName
-		newStatus.SandboxIp = pod.Status.PodIP
-		newStatus.PodInfo = agentsv1alpha1.PodInfo{
-			PodIP:    pod.Status.PodIP,
-			NodeName: pod.Spec.NodeName,
-			PodUID:   pod.UID,
-		}
-		// resume pod 时需要带上这些 annotations
-		newStatus.PodInfo.Annotations = map[string]string{
-			utils.PodAnnotationRecoverFromInstanceID: pod.Annotations[utils.PodAnnotationAcsInstanceId],
-			utils.PodAnnotationSourcePodUID:          string(pod.UID),
-			utils.PodAnnotationPodRecreating:         utils.True,
-		}
-		// store pod info in sandbox status
-		if content := configuration.GetSandboxResumeAcsPodPersistentContent(); content != nil {
-			for _, key := range content.AnnotationKeys {
-				if value, _ := pod.Annotations[key]; value != "" {
-					newStatus.PodInfo.Annotations[key] = value
-				}
-			}
-			newStatus.PodInfo.Labels = map[string]string{}
-			for _, key := range content.LabelKeys {
-				if value, _ := pod.Labels[key]; value != "" {
-					newStatus.PodInfo.Labels[key] = value
-				}
-			}
-		}
+		updateSandboxPodInfo(pod, newStatus)
 	}
 	return nil
 }
@@ -121,35 +93,7 @@ func (r *acsControl) EnsureSandboxUpdated(ctx context.Context, args EnsureFuncAr
 		return nil
 	}
 
-	// resume pod 时需要使用 podInfo 来恢复一些重要的配置
-	// update sandbox status
-	newStatus.NodeName = pod.Spec.NodeName
-	newStatus.SandboxIp = pod.Status.PodIP
-	newStatus.PodInfo = agentsv1alpha1.PodInfo{
-		PodIP:    pod.Status.PodIP,
-		NodeName: pod.Spec.NodeName,
-		PodUID:   pod.UID,
-	}
-	// resume pod 时需要带上这些 annotations
-	newStatus.PodInfo.Annotations = map[string]string{
-		utils.PodAnnotationRecoverFromInstanceID: pod.Annotations[utils.PodAnnotationAcsInstanceId],
-		utils.PodAnnotationSourcePodUID:          string(pod.UID),
-		utils.PodAnnotationPodRecreating:         utils.True,
-	}
-	// store pod info in sandbox status
-	if content := configuration.GetSandboxResumeAcsPodPersistentContent(); content != nil {
-		for _, key := range content.AnnotationKeys {
-			if value, _ := pod.Annotations[key]; value != "" {
-				newStatus.PodInfo.Annotations[key] = value
-			}
-		}
-		newStatus.PodInfo.Labels = map[string]string{}
-		for _, key := range content.LabelKeys {
-			if value, _ := pod.Labels[key]; value != "" {
-				newStatus.PodInfo.Labels[key] = value
-			}
-		}
-	}
+	updateSandboxPodInfo(pod, newStatus)
 	// inplace update
 	done, err := r.handleInplaceUpdateSandbox(ctx, args)
 	if err != nil {
@@ -300,6 +244,7 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 			rCond.LastTransitionTime = pCond.LastTransitionTime
 		}
 		utils.SetSandboxCondition(newStatus, *rCond)
+		updateSandboxPodInfo(pod, newStatus)
 	}
 	return nil
 }
@@ -496,4 +441,35 @@ func AcsGeneratePatchBodyFunc(opts inplaceupdate.InPlaceUpdateOptions) string {
 		agentsv1alpha1.PodLabelTemplateHash: revision,
 	}
 	return fmt.Sprintf(`{"metadata":{"annotations":%s,"labels":%s},"spec":%s}`, utils.DumpJson(annotations), utils.DumpJson(labels), utils.DumpJson(patchSpec))
+}
+
+// updateSandboxPodInfo updates sandbox status with pod information for resume scenarios.
+func updateSandboxPodInfo(pod *corev1.Pod, newStatus *agentsv1alpha1.SandboxStatus) {
+	newStatus.NodeName = pod.Spec.NodeName
+	newStatus.SandboxIp = pod.Status.PodIP
+	newStatus.PodInfo = agentsv1alpha1.PodInfo{
+		PodIP:    pod.Status.PodIP,
+		NodeName: pod.Spec.NodeName,
+		PodUID:   pod.UID,
+	}
+	// resume pod 时需要带上这些 annotations
+	newStatus.PodInfo.Annotations = map[string]string{
+		utils.PodAnnotationRecoverFromInstanceID: pod.Annotations[utils.PodAnnotationAcsInstanceId],
+		utils.PodAnnotationSourcePodUID:          string(pod.UID),
+		utils.PodAnnotationPodRecreating:         utils.True,
+	}
+	// store pod info in sandbox status
+	if content := configuration.GetSandboxResumeAcsPodPersistentContent(); content != nil {
+		for _, key := range content.AnnotationKeys {
+			if value, _ := pod.Annotations[key]; value != "" {
+				newStatus.PodInfo.Annotations[key] = value
+			}
+		}
+		newStatus.PodInfo.Labels = map[string]string{}
+		for _, key := range content.LabelKeys {
+			if value, _ := pod.Labels[key]; value != "" {
+				newStatus.PodInfo.Labels[key] = value
+			}
+		}
+	}
 }
