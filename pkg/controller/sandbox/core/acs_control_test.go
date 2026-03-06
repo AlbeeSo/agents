@@ -1365,11 +1365,12 @@ func TestAcsControl_createPod(t *testing.T) {
 	_ = agentsv1alpha1.AddToScheme(scheme)
 
 	tests := []struct {
-		name     string
-		box      *agentsv1alpha1.Sandbox
-		status   *agentsv1alpha1.SandboxStatus
-		wantErr  bool
-		validate func(*testing.T, *corev1.Pod)
+		name        string
+		box         *agentsv1alpha1.Sandbox
+		status      *agentsv1alpha1.SandboxStatus
+		setupClient func(context.Context, client.Client)
+		wantErr     bool
+		validate    func(*testing.T, *corev1.Pod)
 	}{
 		{
 			name: "basic pod creation",
@@ -1536,14 +1537,77 @@ func TestAcsControl_createPod(t *testing.T) {
 				// Pod should be nil
 			},
 		},
+		{
+			name: "GenerateAcsPodFromSandbox fails when templateRef not found",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+					UID:       "test-uid",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						TemplateRef: &agentsv1alpha1.SandboxTemplateRef{
+							Name: "non-existent-template",
+						},
+					},
+				},
+			},
+			status: &agentsv1alpha1.SandboxStatus{
+				UpdateRevision: "test-revision",
+			},
+			wantErr: true,
+			validate: nil,
+		},
+		{
+			name: "create pod fails when pod already exists",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "existing-sandbox",
+					Namespace: "default",
+					UID:       "test-uid",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{Name: "nginx", Image: "nginx:latest"},
+								},
+							},
+						},
+					},
+				},
+			},
+			setupClient: func(ctx context.Context, c client.Client) {
+				// Pre-create a pod with the same name to trigger AlreadyExists error
+				existingPod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "existing-sandbox",
+						Namespace: "default",
+					},
+				}
+				_ = c.Create(ctx, existingPod)
+			},
+			status: &agentsv1alpha1.SandboxStatus{
+				UpdateRevision: "test-revision",
+			},
+			wantErr: true,
+			validate: nil,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := fake.NewClientBuilder().WithScheme(scheme).Build()
+			ctx := context.Background()
+
+			if tt.setupClient != nil {
+				tt.setupClient(ctx, client)
+			}
+
 			control := NewAcsControl(client, record.NewFakeRecorder(10)).(*acsControl)
 
-			ctx := context.Background()
 			pod, err := control.createPod(ctx, tt.box, tt.status)
 
 			if (err != nil) != tt.wantErr {
@@ -1559,6 +1623,155 @@ func TestAcsControl_createPod(t *testing.T) {
 				return
 			}
 
+			if tt.validate != nil && pod != nil {
+				tt.validate(t, pod)
+			}
+		})
+	}
+}
+
+func TestGenerateAcsPodFromSandbox(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = agentsv1alpha1.AddToScheme(scheme)
+
+	tests := []struct {
+		name     string
+		box      *agentsv1alpha1.Sandbox
+		revision string
+		wantErr  bool
+		validate func(*testing.T, *corev1.Pod)
+	}{
+		{
+			name: "basic generation with PausedEnabled annotation",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+					UID:       "test-uid",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{Name: "nginx", Image: "nginx:latest"},
+								},
+							},
+						},
+					},
+				},
+			},
+			revision: "rev-001",
+			wantErr:  false,
+			validate: func(t *testing.T, pod *corev1.Pod) {
+				// EnablePaused annotation must be set
+				if pod.Annotations[utils.PodAnnotationEnablePaused] != utils.True {
+					t.Errorf("Expected enable-paused annotation to be true")
+				}
+				// AutomountServiceAccountToken should default to false
+				if pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken != false {
+					t.Errorf("Expected AutomountServiceAccountToken to be false")
+				}
+				// No persistent content annotation
+				if _, ok := pod.Annotations[utils.PodAnnotationSandboxPersistentContent]; ok {
+					t.Errorf("Expected no persistent content annotation")
+				}
+			},
+		},
+		{
+			name: "AutomountServiceAccountToken already set, should not override",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+					UID:       "test-uid",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{Name: "nginx", Image: "nginx:latest"},
+								},
+								AutomountServiceAccountToken: func() *bool { v := true; return &v }(),
+							},
+						},
+					},
+				},
+			},
+			revision: "rev-001",
+			wantErr:  false,
+			validate: func(t *testing.T, pod *corev1.Pod) {
+				// Should keep the original value (true), not override to false
+				if pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken != true {
+					t.Errorf("Expected AutomountServiceAccountToken to remain true (user-set value)")
+				}
+			},
+		},
+		{
+			name: "with PersistentContents, should set annotation",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+					UID:       "test-uid",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					PersistentContents: []string{"/data", "/config", "/home"},
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{Name: "nginx", Image: "nginx:latest"},
+								},
+							},
+						},
+					},
+				},
+			},
+			revision: "rev-001",
+			wantErr:  false,
+			validate: func(t *testing.T, pod *corev1.Pod) {
+				if pod.Annotations[utils.PodAnnotationSandboxPersistentContent] != "/data,/config,/home" {
+					t.Errorf("Expected persistent content annotation to be /data,/config,/home, got %s",
+						pod.Annotations[utils.PodAnnotationSandboxPersistentContent])
+				}
+			},
+		},
+		{
+			name: "GeneratePodFromSandbox fails when templateRef not found",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+					UID:       "test-uid",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						TemplateRef: &agentsv1alpha1.SandboxTemplateRef{
+							Name: "non-existent-template",
+						},
+					},
+				},
+			},
+			revision: "rev-001",
+			wantErr:  true,
+			validate: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+			ctx := context.Background()
+
+			pod, err := GenerateAcsPodFromSandbox(ctx, cli, tt.box, tt.revision)
+
+			if (err != nil) != tt.wantErr {
+				t.Errorf("GenerateAcsPodFromSandbox() error = %v, wantErr %v", err, tt.wantErr)
+				return
+			}
 			if tt.validate != nil && pod != nil {
 				tt.validate(t, pod)
 			}

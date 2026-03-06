@@ -298,46 +298,41 @@ func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox,
 		logger.Info("pod creation disabled")
 		return nil, nil
 	}
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       box.Namespace,
-			Name:            box.Name,
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(box, sandboxControllerKind)},
-			Labels:          box.Spec.Template.Labels,
-			Annotations:     box.Spec.Template.Annotations,
-		},
-		Spec: box.Spec.Template.Spec,
+	pod, err := GenerateAcsPodFromSandbox(ctx, r.Client, box, newStatus.UpdateRevision)
+	if err != nil {
+		return nil, err
 	}
-	if pod.Annotations == nil {
-		pod.Annotations = map[string]string{}
-	}
-	// 如果用户不配置，默认为false
-	if pod.Spec.AutomountServiceAccountToken == nil {
-		pod.Spec.AutomountServiceAccountToken = pointer.Bool(false)
-	}
-	pod.Annotations[utils.PodAnnotationCreatedBy] = utils.CreatedBySandbox
-	pod.Annotations[utils.PodAnnotationEnablePaused] = utils.True
-	if len(box.Spec.PersistentContents) > 0 {
-		contents := strings.Join(box.Spec.PersistentContents, ",")
-		pod.Annotations[utils.PodAnnotationSandboxPersistentContent] = contents
-	}
-	if pod.Labels == nil {
-		pod.Labels = map[string]string{}
-	}
-	// todo, when resume, create Pod based on the revision from the paused state.
-	pod.Labels[agentsv1alpha1.PodLabelTemplateHash] = newStatus.UpdateRevision
 	// 当sandbox在resume状态时，需要带上一些额外的annotations
 	if newStatus.Phase == agentsv1alpha1.SandboxResuming {
 		utils.InjectResumedPod(box, pod)
 	}
 	ScaleExpectation.ExpectScale(GetControllerKey(box), expectations.Create, box.Name)
-	err := r.Create(ctx, pod)
+	err = r.Create(ctx, pod)
 	if err != nil {
 		ScaleExpectation.ObserveScale(GetControllerKey(box), expectations.Create, box.Name)
 		logger.Error(err, "create pod failed")
 		return nil, err
 	}
 	logger.Info("Create pod success", "Body", utils.DumpJson(pod))
+	return pod, nil
+}
+
+func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agentsv1alpha1.Sandbox, revision string) (*corev1.Pod, error) {
+	pod, err := GeneratePodFromSandbox(ctx, cli, box, revision)
+	if err != nil {
+		return nil, err
+	}
+	// 开启 ACS 休眠/唤醒能力
+	pod.Annotations[utils.PodAnnotationEnablePaused] = utils.True
+	// ACS 场景，如果用户不配置，默认为false
+	if pod.Spec.AutomountServiceAccountToken == nil {
+		pod.Spec.AutomountServiceAccountToken = pointer.Bool(false)
+	}
+	// ACS 场景，休眠状态保留内容
+	if len(box.Spec.PersistentContents) > 0 {
+		contents := strings.Join(box.Spec.PersistentContents, ",")
+		pod.Annotations[utils.PodAnnotationSandboxPersistentContent] = contents
+	}
 	return pod, nil
 }
 
