@@ -22,7 +22,9 @@ import (
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/controller/sandbox/core"
+	"github.com/openkruise/agents/pkg/features"
 	"github.com/openkruise/agents/pkg/utils"
+	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
@@ -34,7 +36,7 @@ import (
 func isAutoCreateSandboxPod(pod *corev1.Pod) bool {
 	return pod != nil && pod.DeletionTimestamp.IsZero() && pod.Annotations[utils.PodAnnotationEnableAutoCreateSandbox] == utils.True
 }
-func (r *SandboxReconciler) createSandboxFromPod(ctx context.Context, pod *corev1.Pod) error {
+func (r *SandboxReconciler) createSandboxFromPod(ctx context.Context, pod *corev1.Pod) (time.Duration, error) {
 	logger := logf.FromContext(ctx).WithValues("pod", klog.KObj(pod))
 	pod.ManagedFields = nil
 	box := &agentsv1alpha1.Sandbox{
@@ -57,6 +59,8 @@ func (r *SandboxReconciler) createSandboxFromPod(ctx context.Context, pod *corev
 	if box.Annotations == nil {
 		box.Annotations = make(map[string]string)
 	}
+	// 这种场景默认是高优先级
+	box.Annotations[agentsv1alpha1.SandboxAnnotationPriority] = "100"
 	_, hashWithoutImageAndResource := core.HashSandbox(box)
 	box.Annotations[agentsv1alpha1.SandboxHashWithoutImageAndResources] = hashWithoutImageAndResource
 	if str, ok := pod.Annotations[utils.PodAnnotationPauseTime]; ok && str != "" {
@@ -81,8 +85,17 @@ func (r *SandboxReconciler) createSandboxFromPod(ctx context.Context, pod *corev
 	}
 	if err := client.IgnoreAlreadyExists(r.Client.Create(ctx, box)); err != nil {
 		logger.Error(err, "create sandbox failed")
-		return err
+		return 0, err
 	}
 	logger.Info("Create sandbox success", "Body", utils.DumpJson(box))
-	return nil
+	if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxCreatePodRateLimitGate) {
+		return 0, nil
+	}
+
+	var requeueDuration time.Duration
+	// At this point, the sandbox status may have changed, so we need to process it
+	if inCreatingTrack := r.rateLimiter.UpdateRateLimiter(box); inCreatingTrack {
+		requeueDuration = box.CreationTimestamp.Time.Add(time.Duration(core.MaxSandboxCreateDelay()) * time.Second).Sub(time.Now())
+	}
+	return requeueDuration, nil
 }

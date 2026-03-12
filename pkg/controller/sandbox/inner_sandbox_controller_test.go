@@ -21,7 +21,9 @@ import (
 	"time"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/controller/sandbox/core"
 	"github.com/openkruise/agents/pkg/utils"
+	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -126,6 +128,8 @@ func TestSandboxReconciler_CreateSandboxFromPod(t *testing.T) {
 		name            string
 		pod             *corev1.Pod
 		expectedError   bool
+		expectedRequeue time.Duration
+		setupGate       func() func()
 		validateSandbox func(t *testing.T, fakeClient client.Client, pod *corev1.Pod)
 	}{
 		{
@@ -185,7 +189,12 @@ func TestSandboxReconciler_CreateSandboxFromPod(t *testing.T) {
 				if sandbox.Annotations["key1"] != "value1" {
 					t.Errorf("expected annotation key1=value1, got %s", sandbox.Annotations["key1"])
 				}
-
+				
+				// 验证高优先级注解
+				if sandbox.Annotations[agentsv1alpha1.SandboxAnnotationPriority] != "100" {
+					t.Errorf("expected priority annotation to be 100, got %s", sandbox.Annotations[agentsv1alpha1.SandboxAnnotationPriority])
+				}
+				
 				// 验证 hash annotation
 				if sandbox.Annotations[agentsv1alpha1.SandboxHashWithoutImageAndResources] == "" {
 					t.Errorf("expected hash annotation to be set")
@@ -452,10 +461,39 @@ func TestSandboxReconciler_CreateSandboxFromPod(t *testing.T) {
 				// 验证不会返回错误
 			},
 		},
+		{
+			name:            "create sandbox with SandboxCreatePodRateLimitGate enabled - not in creating track",
+			expectedRequeue: 0,
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-pod-ratelimit",
+					Namespace: "default",
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "nginx", Image: "nginx:latest"}},
+				},
+			},
+			setupGate: func() func() {
+				_ = utilfeature.DefaultMutableFeatureGate.Set("SandboxCreatePodRateLimitGate=true")
+				return func() {
+					_ = utilfeature.DefaultMutableFeatureGate.Set("SandboxCreatePodRateLimitGate=false")
+				}
+			},
+			expectedError: false,
+			validateSandbox: func(t *testing.T, fakeClient client.Client, pod *corev1.Pod) {
+				// sandbox 刚创建，CreationTimestamp 为零小，不在 creating track，应返回 0 duration
+			},
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			// 设置 feature gate
+			if tc.setupGate != nil {
+				teardown := tc.setupGate()
+				defer teardown()
+			}
+
 			// 创建 fake client
 			var initObjs []client.Object
 			if tc.name == "create sandbox when sandbox already exists - should not return error" {
@@ -476,12 +514,13 @@ func TestSandboxReconciler_CreateSandboxFromPod(t *testing.T) {
 
 			// 创建 reconciler
 			reconciler := &SandboxReconciler{
-				Client: fakeClient,
-				Scheme: scheme,
+				Client:      fakeClient,
+				Scheme:      scheme,
+				rateLimiter: core.NewRateLimiter(),
 			}
 
 			// 执行测试
-			err := reconciler.createSandboxFromPod(context.TODO(), tc.pod)
+			requeue, err := reconciler.createSandboxFromPod(context.TODO(), tc.pod)
 
 			// 验证错误
 			if tc.expectedError && err == nil {
@@ -489,6 +528,11 @@ func TestSandboxReconciler_CreateSandboxFromPod(t *testing.T) {
 			}
 			if !tc.expectedError && err != nil {
 				t.Errorf("expected no error but got: %v", err)
+			}
+
+			// 验证 requeue duration
+			if tc.expectedRequeue > 0 && requeue <= 0 {
+				t.Errorf("expected requeue duration > 0, got %v", requeue)
 			}
 
 			// 执行自定义验证

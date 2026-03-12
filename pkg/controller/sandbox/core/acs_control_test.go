@@ -324,11 +324,11 @@ func TestAcsControl_EnsureSandboxRunning(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := fake.NewClientBuilder().WithScheme(scheme).Build()
-			control := NewAcsControl(client, record.NewFakeRecorder(10))
-
+			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
+			
 			ctx := context.Background()
-			err := control.EnsureSandboxRunning(ctx, tt.args)
-
+			_, err := control.EnsureSandboxRunning(ctx, tt.args)
+			
 			if (err != nil) != tt.wantErr {
 				t.Errorf("EnsureSandboxRunning() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -560,7 +560,7 @@ func TestAcsControl_EnsureSandboxUpdated(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := fake.NewClientBuilder().WithScheme(scheme).Build()
-			control := NewAcsControl(client, record.NewFakeRecorder(10))
+			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
 
 			ctx := context.Background()
 			err := control.EnsureSandboxUpdated(ctx, tt.args)
@@ -1137,7 +1137,7 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 				tt.setupClient(client)
 			}
 
-			control := NewAcsControl(client, record.NewFakeRecorder(10))
+			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
 
 			ctx := context.Background()
 			err := control.EnsureSandboxPaused(ctx, tt.args)
@@ -1680,7 +1680,7 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 				tt.setupClient(client)
 			}
 
-			control := NewAcsControl(client, record.NewFakeRecorder(10))
+			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
 
 			ctx := context.Background()
 			err := control.EnsureSandboxResumed(ctx, tt.args)
@@ -1850,7 +1850,7 @@ func TestAcsControl_EnsureSandboxTerminated(t *testing.T) {
 				tt.setupClient(client)
 			}
 
-			control := NewAcsControl(client, record.NewFakeRecorder(10))
+			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
 
 			ctx := context.Background()
 			err = control.EnsureSandboxTerminated(ctx, tt.args)
@@ -2124,7 +2124,7 @@ func TestAcsControl_createPod(t *testing.T) {
 				tt.setupClient(ctx, client)
 			}
 
-			control := NewAcsControl(client, record.NewFakeRecorder(10)).(*acsControl)
+			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter()).(*acsControl)
 
 			pod, err := control.createPod(ctx, tt.box, tt.status)
 
@@ -2246,7 +2246,7 @@ func TestAcsControl_deletePodAndReserveInstance(t *testing.T) {
 			if tt.setupClient != nil {
 				tt.setupClient(c)
 			}
-			control := NewAcsControl(c, record.NewFakeRecorder(10)).(*acsControl)
+			control := NewAcsControl(c, record.NewFakeRecorder(10), NewRateLimiter()).(*acsControl)
 			err := control.deletePodAndReserveInstance(context.Background(), tt.pod)
 			if tt.wantErr && err == nil {
 				t.Error("Expected error but got none")

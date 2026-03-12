@@ -114,7 +114,8 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (cr
 	if err != nil {
 		// inner code, 先创建 pod 再创建 sandbox 的模式
 		if errors.IsNotFound(err) && isAutoCreateSandboxPod(pod) {
-			return reconcile.Result{}, r.createSandboxFromPod(ctx, pod)
+			requeueAfter, innerErr := r.createSandboxFromPod(ctx, pod)
+			return reconcile.Result{RequeueAfter: requeueAfter}, innerErr
 		}
 
 		if errors.IsNotFound(err) {

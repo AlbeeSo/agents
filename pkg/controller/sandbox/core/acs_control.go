@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -32,27 +33,31 @@ type acsControl struct {
 	client.Client
 	recorder             record.EventRecorder
 	inplaceUpdateControl *inplaceupdate.InPlaceUpdateControl
+	rateLimiter          *RateLimiter
 }
 
-func NewAcsControl(c client.Client, recorder record.EventRecorder) SandboxControl {
+func NewAcsControl(c client.Client, recorder record.EventRecorder, rl *RateLimiter) SandboxControl {
 	control := &acsControl{
-		Client:   c,
-		recorder: recorder,
+		Client:      c,
+		recorder:    recorder,
+		rateLimiter: rl,
 	}
 	control.inplaceUpdateControl = inplaceupdate.NewInPlaceUpdateControl(control.Client, AcsGeneratePatchBodyFunc)
 	return control
 }
 
-func (r *acsControl) EnsureSandboxRunning(ctx context.Context, args EnsureFuncArgs) error {
+func (r *acsControl) EnsureSandboxRunning(ctx context.Context, args EnsureFuncArgs) (time.Duration, error) {
 	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
 	// 如果 Pod 不存在，首先需要创建 Pod
 	if pod == nil {
-		if _, err := r.createPod(ctx, box, newStatus); err != nil && !errors.IsAlreadyExists(err) {
-			return err
+		if requeueAfter, shouldReturn := r.rateLimiter.getRateLimitDuration(ctx, pod, box); shouldReturn {
+			return requeueAfter, nil
 		}
-		return nil
+		_, err := r.createPod(ctx, box, newStatus)
+		return 0, client.IgnoreNotFound(err)
+	}
 
-	} else if pod.Status.Phase == corev1.PodRunning || utils.NeedsBypassSandbox(pod) {
+	if pod.Status.Phase == corev1.PodRunning || utils.NeedsBypassSandbox(pod) {
 		// Sandbox 托管 Pod 进入到 Running 才会使 Sandbox 进入 Running 阶段
 		// 旁路 Sandbox Pod 由于状态不可预测，将会尽快使 Sandbox 进入 Running 阶段
 		newStatus.Phase = agentsv1alpha1.SandboxRunning
@@ -82,7 +87,7 @@ func (r *acsControl) EnsureSandboxRunning(ctx context.Context, args EnsureFuncAr
 		utils.SetSandboxCondition(newStatus, updateCond)
 		updateSandboxPodInfo(pod, newStatus)
 	}
-	return nil
+	return 0, nil
 }
 
 func (r *acsControl) EnsureSandboxUpdated(ctx context.Context, args EnsureFuncArgs) error {
