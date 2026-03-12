@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openkruise/agents/pkg/features"
+	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -126,6 +128,10 @@ func (r *acsControl) EnsureSandboxUpdated(ctx context.Context, args EnsureFuncAr
 }
 
 func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArgs) error {
+	if !utilfeature.DefaultFeatureGate.Enabled(features.FastResumingGate) {
+		return r.normalPausing(ctx, args)
+	}
+
 	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
 	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 	cond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionPaused))
@@ -238,6 +244,10 @@ func (r *acsControl) deletePodAndReserveInstance(ctx context.Context, pod *corev
 }
 
 func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncArgs) error {
+	if !utilfeature.DefaultFeatureGate.Enabled(features.FastResumingGate) {
+		return r.normalResuming(ctx, args)
+	}
+
 	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
 	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 
@@ -398,8 +408,10 @@ func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agen
 		contents := strings.Join(box.Spec.PersistentContents, ",")
 		pod.Annotations[utils.PodAnnotationSandboxPersistentContent] = contents
 	}
-	// 统一休眠模式（先浅休眠，后面深休眠）默认需要带上 hibernate 标
-	pod.Annotations[utils.PodAnnotationPauseMode] = utils.PodAnnotationHibernateMode
+	if utilfeature.DefaultFeatureGate.Enabled(features.FastResumingGate) {
+		// 统一休眠模式（先浅休眠，后面深休眠）默认需要带上 hibernate 标
+		pod.Annotations[utils.PodAnnotationPauseMode] = utils.PodAnnotationHibernateMode
+	}
 	return pod, nil
 }
 

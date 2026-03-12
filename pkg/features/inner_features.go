@@ -29,12 +29,15 @@ const (
 	CommitGate featuregate.Feature = "Commit"
 	// BypassSandboxGate enable BypassSandbox-controller to create a bypass sandbox pod.
 	BypassSandboxGate featuregate.Feature = "BypassSandbox"
+	// FastResumingGate enable fast resuming mode.
+	FastResumingGate featuregate.Feature = "FastResuming"
 )
 
 func init() {
 	defaultFeatureGates[CheckpointGate] = featuregate.FeatureSpec{Default: true, PreRelease: featuregate.Alpha}
 	defaultFeatureGates[CommitGate] = featuregate.FeatureSpec{Default: true, PreRelease: featuregate.Alpha}
 	defaultFeatureGates[BypassSandboxGate] = featuregate.FeatureSpec{Default: true, PreRelease: featuregate.Alpha}
+	defaultFeatureGates[FastResumingGate] = featuregate.FeatureSpec{Default: false, PreRelease: featuregate.Alpha}
 }
 
 func init() {

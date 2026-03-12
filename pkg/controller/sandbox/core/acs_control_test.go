@@ -20,6 +20,7 @@ import (
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/configuration"
 	"github.com/openkruise/agents/pkg/utils/inplaceupdate"
+	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 )
 
 func TestIsContainsPodPausedAnnotations(t *testing.T) {
@@ -1128,6 +1129,10 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 		},
 	}
 
+	// 以下测试覆盖 FastResumingGate 开启时的逻辑路径
+	_ = utilfeature.DefaultMutableFeatureGate.Set("FastResuming=true")
+	defer utilfeature.DefaultMutableFeatureGate.Set("FastResuming=false") //nolint:errcheck
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := fake.NewClientBuilder().WithScheme(scheme).Build()
@@ -1670,6 +1675,10 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 			},
 		},
 	}
+
+	// 以下测试覆盖 FastResumingGate 开启时的逻辑路径
+	_ = utilfeature.DefaultMutableFeatureGate.Set("FastResuming=true")
+	defer utilfeature.DefaultMutableFeatureGate.Set("FastResuming=false") //nolint:errcheck
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2395,6 +2404,10 @@ func TestGenerateAcsPodFromSandbox(t *testing.T) {
 			validate: nil,
 		},
 	}
+
+	// hibernate 标仅在 FastResumingGate 开启时设置
+	_ = utilfeature.DefaultMutableFeatureGate.Set("FastResuming=true")
+	defer utilfeature.DefaultMutableFeatureGate.Set("FastResuming=false") //nolint:errcheck
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
