@@ -6,16 +6,14 @@ import (
 	"strconv"
 	"strings"
 
-	serverlessPodApi "gitlab.alibaba-inc.com/serverlessinfra/api/pkg/apis/pod"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/klog/v2"
-	"k8s.io/utils/pointer"
-
 	"github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/controller/sandbox/core"
 	"github.com/openkruise/agents/pkg/sandbox-manager/clients"
 	"github.com/openkruise/agents/pkg/utils"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/klog/v2"
+	"k8s.io/utils/pointer"
 )
 
 const (
@@ -73,11 +71,6 @@ func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, clien
 	for k, v := range box.Labels {
 		pod.Labels[k] = v
 	}
-
-	// to support new sandbox compute class
-	// Ref: https://alidocs.dingtalk.com/i/nodes/dQPGYqjpJYZnRbNYCzKNl2rX8akx1Z5N?utm_scene=team_space
-	pod.Labels[serverlessPodApi.LabelKeyComputeClass] = string(serverlessPodApi.ComputeClassAgentSandbox)
-
 	hash, _ := core.HashSandbox(box)
 	pod.Labels[v1alpha1.PodLabelTemplateHash] = hash
 	created, err := client.K8sClient.CoreV1().Pods(pod.Namespace).Create(ctx, pod, metav1.CreateOptions{})

@@ -6,7 +6,8 @@ import (
 	"strings"
 	"time"
 
-	serverlessPodApi "gitlab.alibaba-inc.com/serverlessinfra/api/pkg/apis/pod"
+	"github.com/openkruise/agents/pkg/features"
+	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,9 +17,6 @@ import (
 	"k8s.io/utils/pointer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-
-	"github.com/openkruise/agents/pkg/features"
-	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/utils"
@@ -405,13 +403,6 @@ func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agen
 	if pod.Spec.AutomountServiceAccountToken == nil {
 		pod.Spec.AutomountServiceAccountToken = pointer.Bool(false)
 	}
-	if pod.Labels == nil {
-		pod.Labels = map[string]string{}
-	}
-	// to support new sandbox compute class
-	// Ref: https://alidocs.dingtalk.com/i/nodes/dQPGYqjpJYZnRbNYCzKNl2rX8akx1Z5N?utm_scene=team_space
-	pod.Labels[serverlessPodApi.LabelKeyComputeClass] = string(serverlessPodApi.ComputeClassAgentSandbox)
-
 	// ACS 场景，休眠状态保留内容
 	if len(box.Spec.PersistentContents) > 0 {
 		contents := strings.Join(box.Spec.PersistentContents, ",")

@@ -155,6 +155,5 @@ replace k8s.io/client-go => k8s.io/client-go v0.35.0
 require (
 	gitlab.alibaba-inc.com/serverlessinfra/acs-inner-sdk-go v0.0.53
 	gitlab.alibaba-inc.com/serverlessinfra/acs-sdk-go/v2 v2.0.22
-	gitlab.alibaba-inc.com/serverlessinfra/api v0.28.89
 	gitlab.alibaba-inc.com/serverlessinfra/security-crypto-sdk v0.1.5
 )
