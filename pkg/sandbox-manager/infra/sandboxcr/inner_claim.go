@@ -9,6 +9,7 @@ import (
 	"github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/controller/sandbox/core"
 	"github.com/openkruise/agents/pkg/sandbox-manager/clients"
+	"github.com/openkruise/agents/pkg/sandbox-manager/infra"
 	"github.com/openkruise/agents/pkg/utils"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,7 +29,7 @@ func init() {
 }
 
 // createPodInsteadOfSandbox is copied from acsControl of Sandbox Controller
-func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, client *clients.ClientSet) (*v1alpha1.Sandbox, error) {
+func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, client *clients.ClientSet, cache infra.CacheProvider) (*v1alpha1.Sandbox, error) {
 	logger := klog.FromContext(ctx)
 	logger.Info("will create pod instead of sandbox")
 	pod := &corev1.Pod{

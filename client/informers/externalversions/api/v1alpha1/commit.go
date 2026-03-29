@@ -56,7 +56,7 @@ func NewCommitInformer(client versioned.Interface, namespace string, resyncPerio
 // one. This reduces memory footprint and number of connections to the server.
 func NewFilteredCommitInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
 	return cache.NewSharedIndexInformer(
-		&cache.ListWatch{
+		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
 					tweakListOptions(&options)
@@ -81,7 +81,7 @@ func NewFilteredCommitInformer(client versioned.Interface, namespace string, res
 				}
 				return client.ApiV1alpha1().Commits(namespace).Watch(ctx, options)
 			},
-		},
+		}, client),
 		&agentsapiv1alpha1.Commit{},
 		resyncPeriod,
 		indexers,

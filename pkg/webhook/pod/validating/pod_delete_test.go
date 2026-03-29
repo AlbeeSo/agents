@@ -70,9 +70,6 @@ func TestPodValidatingHandler_Handle(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "sandbox-pod",
 					Namespace: "default",
-					Labels: map[string]string{
-						utils.PodLabelCreatedBy: utils.CreatedBySandbox,
-					},
 					OwnerReferences: []metav1.OwnerReference{
 						{
 							APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
@@ -103,9 +100,6 @@ func TestPodValidatingHandler_Handle(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "sandbox-pod",
 					Namespace: "default",
-					Labels: map[string]string{
-						utils.PodLabelCreatedBy: utils.CreatedBySandbox,
-					},
 					OwnerReferences: []metav1.OwnerReference{
 						{
 							APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
@@ -148,9 +142,6 @@ func TestPodValidatingHandler_Handle(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "sandbox-pod",
 					Namespace: "default",
-					Labels: map[string]string{
-						utils.PodLabelCreatedBy: utils.CreatedBySandbox,
-					},
 				},
 			},
 			operation:   admissionv1.Delete,
@@ -165,9 +156,6 @@ func TestPodValidatingHandler_Handle(t *testing.T) {
 					Namespace:         "default",
 					DeletionTimestamp: &now, // Pod is already being deleted
 					Finalizers:        []string{"test-finalizer"},
-					Labels: map[string]string{
-						utils.PodLabelCreatedBy: utils.CreatedBySandbox,
-					},
 					OwnerReferences: []metav1.OwnerReference{
 						{
 							APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
@@ -198,9 +186,6 @@ func TestPodValidatingHandler_Handle(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "sandbox-pod",
 					Namespace: "default",
-					Labels: map[string]string{
-						utils.PodLabelCreatedBy: utils.CreatedBySandbox,
-					},
 					OwnerReferences: []metav1.OwnerReference{
 						{
 							APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
@@ -221,9 +206,6 @@ func TestPodValidatingHandler_Handle(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "sandbox-pod",
 					Namespace: "default",
-					Labels: map[string]string{
-						utils.PodLabelCreatedBy: utils.CreatedBySandbox,
-					},
 					OwnerReferences: []metav1.OwnerReference{
 						{
 							APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
@@ -255,9 +237,6 @@ func TestPodValidatingHandler_Handle(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "sandbox-pod",
 					Namespace: "default",
-					Labels: map[string]string{
-						utils.PodLabelCreatedBy: utils.CreatedBySandbox,
-					},
 					OwnerReferences: []metav1.OwnerReference{
 						{
 							APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
@@ -290,9 +269,6 @@ func TestPodValidatingHandler_Handle(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "sandbox-pod",
 					Namespace: "default",
-					Labels: map[string]string{
-						utils.PodLabelCreatedBy: utils.CreatedBySandbox,
-					},
 					OwnerReferences: []metav1.OwnerReference{
 						{
 							APIVersion: "apps/v1",
@@ -334,9 +310,6 @@ func TestPodValidatingHandler_Handle(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "sandbox-pod",
 					Namespace: "default",
-					Labels: map[string]string{
-						utils.PodLabelCreatedBy: utils.CreatedBySandbox,
-					},
 					OwnerReferences: []metav1.OwnerReference{
 						{
 							APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
@@ -368,9 +341,6 @@ func TestPodValidatingHandler_Handle(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "sandbox-pod",
 					Namespace: "default",
-					Labels: map[string]string{
-						utils.PodLabelCreatedBy: utils.CreatedBySandbox,
-					},
 					OwnerReferences: []metav1.OwnerReference{
 						{
 							APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
@@ -404,9 +374,6 @@ func TestPodValidatingHandler_Handle(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "sandbox-pod",
 					Namespace: "default",
-					Labels: map[string]string{
-						utils.PodLabelCreatedBy: utils.CreatedBySandbox,
-					},
 					OwnerReferences: []metav1.OwnerReference{
 						{
 							APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),

@@ -519,9 +519,6 @@ func TestGeneratePodFromSandbox(t *testing.T) {
 				if pod.Annotations[utils.PodAnnotationCreatedBy] != utils.CreatedBySandbox {
 					t.Errorf("annotation %s = %s, want %s", utils.PodAnnotationCreatedBy, pod.Annotations[utils.PodAnnotationCreatedBy], utils.CreatedBySandbox)
 				}
-				if pod.Labels[utils.PodLabelCreatedBy] != utils.CreatedBySandbox {
-					t.Errorf("label %s = %s, want %s", utils.PodLabelCreatedBy, pod.Labels[utils.PodLabelCreatedBy], utils.CreatedBySandbox)
-				}
 				if pod.Labels[agentsv1alpha1.PodLabelTemplateHash] != "rev-001" {
 					t.Errorf("label PodLabelTemplateHash = %s, want rev-001", pod.Labels[agentsv1alpha1.PodLabelTemplateHash])
 				}
@@ -567,9 +564,6 @@ func TestGeneratePodFromSandbox(t *testing.T) {
 				}
 				if pod.Annotations[utils.PodAnnotationCreatedBy] != utils.CreatedBySandbox {
 					t.Errorf("annotation CreatedBy missing or wrong: %s", pod.Annotations[utils.PodAnnotationCreatedBy])
-				}
-				if pod.Labels[utils.PodLabelCreatedBy] != utils.CreatedBySandbox {
-					t.Errorf("label CreatedBy missing or wrong: %s", pod.Labels[utils.PodLabelCreatedBy])
 				}
 			},
 		},

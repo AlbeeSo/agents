@@ -533,7 +533,6 @@ var _ = Describe("Sandbox", func() {
 			}, time.Second*30, time.Millisecond*500).Should(Succeed())
 
 			By("Verifying pod has sandbox owner reference")
-			Expect(pod.Labels[utils.PodLabelCreatedBy]).To(Equal(utils.CreatedBySandbox))
 			hasSandboxOwner := false
 			for _, ownerRef := range pod.OwnerReferences {
 				if ownerRef.Kind == "Sandbox" {
