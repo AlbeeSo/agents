@@ -190,7 +190,10 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 	case SandboxPausedReasonPausedSucceed:
 		podCond := utils.GetPodCondition(&pod.Status, utils.PodConditionContainersPaused)
 		// 底层实例被释放，需要删除 Pod
-		if podCond != nil && podCond.Reason == utils.PodConditionReasonPauseReleased {
+		// 底层状态上报的问题：https://project.aone.alibaba-inc.com/v2/project/2007386/bug/80694173#
+		// 0328 二合一/新算力 E2E 测试失败分析
+		if podCond != nil && ((podCond.Reason == utils.PodConditionReasonPauseReleased) ||
+			(pod.Status.Phase == corev1.PodFailed && podCond.Reason == "")) {
 			logger.Info("pod is released, and delete it")
 			cond.Reason = agentsv1alpha1.SandboxPausedReasonDeletePod
 			utils.SetSandboxCondition(newStatus, *cond)
