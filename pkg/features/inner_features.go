@@ -17,9 +17,10 @@ limitations under the License.
 package features
 
 import (
-	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	"k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/component-base/featuregate"
+
+	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 )
 
 const (
@@ -37,7 +38,8 @@ func init() {
 	defaultFeatureGates[CheckpointGate] = featuregate.FeatureSpec{Default: true, PreRelease: featuregate.Alpha}
 	defaultFeatureGates[CommitGate] = featuregate.FeatureSpec{Default: true, PreRelease: featuregate.Alpha}
 	defaultFeatureGates[BypassSandboxGate] = featuregate.FeatureSpec{Default: true, PreRelease: featuregate.Alpha}
-	defaultFeatureGates[FastResumingGate] = featuregate.FeatureSpec{Default: false, PreRelease: featuregate.Alpha}
+	// 新算力发布：默认将快速休眠唤醒设置为真
+	defaultFeatureGates[FastResumingGate] = featuregate.FeatureSpec{Default: true, PreRelease: featuregate.Alpha}
 }
 
 func init() {
