@@ -31,6 +31,13 @@ const (
 	SandboxPausedReasonPausedSucceed = "PauseSucceed"
 )
 
+var (
+	// 对于 2026.3.5 之前创建的 sandbox，保持使用 normalPausing 逻辑
+	// 使用上海时间（UTC+8）
+	loc, _     = time.LoadLocation("Asia/Shanghai")
+	cutoffTime = time.Date(2026, 3, 5, 0, 0, 0, 0, loc)
+)
+
 type acsControl struct {
 	client.Client
 	recorder             record.EventRecorder
@@ -128,11 +135,13 @@ func (r *acsControl) EnsureSandboxUpdated(ctx context.Context, args EnsureFuncAr
 }
 
 func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArgs) error {
-	if !utilfeature.DefaultFeatureGate.Enabled(features.FastResumingGate) {
+	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
+	// 2026.3.5 号之前sandbox没有挂载checkpoint盘，因此，不能使用二合一的休眠/唤醒方式。需要默认走深休眠模式，参考如下文档：
+	// https://alidocs.dingtalk.com/i/nodes/YMyQA2dXW7gYo6MzcMdgRA71WzlwrZgb?cid=234740840%3A4867279259&utm_source=im&utm_scene=person_space&iframeQuery=utm_medium%3Dportal_recent%26utm_source%3Dportal&utm_medium=im_card&corpId=dingd8e1123006514592
+	if !utilfeature.DefaultFeatureGate.Enabled(features.FastResumingGate) || box.CreationTimestamp.Time.Before(cutoffTime) {
 		return r.normalPausing(ctx, args)
 	}
 
-	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
 	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 	cond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionPaused))
 	if cond == nil {
@@ -166,7 +175,9 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 		// 如果不包含 pause 涉及的annotations，需要 patch 上
 		if !isContainPodPausedAnnotations(pod) {
 			clone := pod.DeepCopy()
-			body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s"}}}`, utils.PodAnnotationSandboxPause, utils.True)
+			// pause sandbox时默认加上 hibernate，保证可以走二合一模式
+			body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s","%s":"%s"}}}`,
+				utils.PodAnnotationSandboxPause, utils.True, utils.PodAnnotationPauseMode, utils.PodAnnotationHibernateMode)
 			if err = r.Patch(context.TODO(), clone, client.RawPatch(types.StrategicMergePatchType, []byte(body))); err != nil {
 				logger.Error(err, "patch pod paused annotation failed",
 					"at", agentsv1alpha1.SandboxPausedReasonSetPause)
@@ -247,11 +258,12 @@ func (r *acsControl) deletePodAndReserveInstance(ctx context.Context, pod *corev
 }
 
 func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncArgs) error {
-	if !utilfeature.DefaultFeatureGate.Enabled(features.FastResumingGate) {
+	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
+	// 2026.3.5 号之前sandbox没有挂载checkpoint盘，因此，不能使用二合一的休眠/唤醒方式。需要默认走深休眠模式，参考如下文档：
+	// https://alidocs.dingtalk.com/i/nodes/YMyQA2dXW7gYo6MzcMdgRA71WzlwrZgb?cid=234740840%3A4867279259&utm_source=im&utm_scene=person_space&iframeQuery=utm_medium%3Dportal_recent%26utm_source%3Dportal&utm_medium=im_card&corpId=dingd8e1123006514592
+	if !utilfeature.DefaultFeatureGate.Enabled(features.FastResumingGate) || box.CreationTimestamp.Time.Before(cutoffTime) {
 		return r.normalResuming(ctx, args)
 	}
-
-	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
 	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 
 	if pod != nil && !pod.DeletionTimestamp.IsZero() {
