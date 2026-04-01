@@ -8,6 +8,8 @@ import (
 
 	"github.com/openkruise/agents/pkg/features"
 	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
+	"github.com/openkruise/agents/pkg/utils/sidecarutils"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -408,6 +410,7 @@ func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox,
 }
 
 func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agentsv1alpha1.Sandbox, revision string) (*corev1.Pod, error) {
+	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 	pod, err := GeneratePodFromSandbox(ctx, cli, box, revision)
 	if err != nil {
 		return nil, err
@@ -426,6 +429,15 @@ func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agen
 	if utilfeature.DefaultFeatureGate.Enabled(features.FastResumingGate) {
 		// 统一休眠模式（先浅休眠，后面深休眠）默认需要带上 hibernate 标
 		pod.Annotations[utils.PodAnnotationPauseMode] = utils.PodAnnotationHibernateMode
+	}
+
+	// inner code using the controller to inject csi containers
+	// fetch the configmap and parse the configuration based on the controller runtime
+	podTemplate := &pod.Spec
+	injectErr := sidecarutils.InjectPodTemplateCSIAndRuntimeSidecar(ctx, box, podTemplate, cli)
+	if injectErr != nil {
+		logger.Error(injectErr, "failed to inject pod template with csi sidecar or runtime sidecar")
+		return nil, injectErr
 	}
 	return pod, nil
 }

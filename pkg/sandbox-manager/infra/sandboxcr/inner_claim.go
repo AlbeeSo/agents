@@ -16,6 +16,7 @@ import (
 	"github.com/openkruise/agents/pkg/sandbox-manager/clients"
 	"github.com/openkruise/agents/pkg/sandbox-manager/infra"
 	"github.com/openkruise/agents/pkg/utils"
+	"github.com/openkruise/agents/pkg/utils/sidecarutils"
 )
 
 const (
@@ -75,6 +76,16 @@ func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, clien
 	}
 	hash, _ := core.HashSandbox(box)
 	pod.Labels[v1alpha1.PodLabelTemplateHash] = hash
+
+	// inner code using the controller to inject csi containers
+	// fetch the configmap and parse the configuration based on the controller runtime
+	podTemplate := &pod.Spec
+	injectErr := sidecarutils.InjectPodTemplateCSIAndRuntimeUsingCache(ctx, box, podTemplate, cache)
+	if injectErr != nil {
+		logger.Error(injectErr, "failed to inject pod template with csi sidecar or runtime sidecar")
+		return nil, injectErr
+	}
+
 	created, err := client.K8sClient.CoreV1().Pods(pod.Namespace).Create(ctx, pod, metav1.CreateOptions{})
 	if err != nil {
 		logger.Error(err, "create pod failed")

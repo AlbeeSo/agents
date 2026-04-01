@@ -37,6 +37,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build  -ldflag
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
 FROM registry-cn-hangzhou.ack.aliyuncs.com/dev/alpine:3.20-update
 WORKDIR /
+
+RUN apk add --no-cache tzdata
+
 RUN mkdir -p /home/nonroot/sandbox-controller-webhook-certs && \
     chmod 777 /home/nonroot/sandbox-controller-webhook-certs && \
     chown 65532:65532 /home/nonroot/sandbox-controller-webhook-certs \

@@ -29,6 +29,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o sandbox-manager .
 # Final stage
 FROM registry-cn-hangzhou.ack.aliyuncs.com/dev/alpine:3.20-update as runtime
 
+RUN apk add --no-cache tzdata
+
 RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories && \
     apk --no-cache add ca-certificates && \
     rm -rf /usr/local/sbin/* && \
