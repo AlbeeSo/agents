@@ -196,6 +196,12 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 			return nil
 		} else {
 			cond.Reason = SandboxPausedReasonPausedSucceed
+			// 基于虚拟化的方案，管控会直接上报Reason=PauseReleased，需要直接走删除Pod的逻辑
+			if isPodReleasedAfterPaused(pod, podCond) {
+				logger.Info("pod is released during SetPause, skip PauseSucceed and delete it directly")
+				cond.Reason = agentsv1alpha1.SandboxPausedReasonDeletePod
+				r.deletePodAndReserveInstance(ctx, pod)
+			}
 			cond.Status = metav1.ConditionTrue
 			utils.SetSandboxCondition(newStatus, *cond)
 		}
@@ -205,8 +211,7 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 		// 底层实例被释放，需要删除 Pod
 		// 底层状态上报的问题：https://project.aone.alibaba-inc.com/v2/project/2007386/bug/80694173#
 		// 0328 二合一/新算力 E2E 测试失败分析
-		if podCond != nil && ((podCond.Reason == utils.PodConditionReasonPauseReleased) ||
-			(pod.Status.Phase == corev1.PodFailed && podCond.Reason == "")) {
+		if isPodReleasedAfterPaused(pod, podCond) {
 			logger.Info("pod is released, and delete it")
 			cond.Reason = agentsv1alpha1.SandboxPausedReasonDeletePod
 			utils.SetSandboxCondition(newStatus, *cond)
@@ -570,4 +575,12 @@ func updateSandboxPodInfo(pod *corev1.Pod, newStatus *agentsv1alpha1.SandboxStat
 			}
 		}
 	}
+}
+
+func isPodReleasedAfterPaused(pod *corev1.Pod, cond *corev1.PodCondition) bool {
+	if cond == nil || pod == nil {
+		return false
+	}
+	return cond.Reason == utils.PodConditionReasonPauseReleased ||
+		(pod.Status.Phase == corev1.PodFailed && cond.Reason == "")
 }

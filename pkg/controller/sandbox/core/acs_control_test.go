@@ -19,8 +19,8 @@ import (
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/configuration"
-	"github.com/openkruise/agents/pkg/utils/inplaceupdate"
 	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
+	"github.com/openkruise/agents/pkg/utils/inplaceupdate"
 )
 
 func TestIsContainsPodPausedAnnotations(t *testing.T) {
@@ -326,10 +326,10 @@ func TestAcsControl_EnsureSandboxRunning(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			client := fake.NewClientBuilder().WithScheme(scheme).Build()
 			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
-			
+
 			ctx := context.Background()
 			_, err := control.EnsureSandboxRunning(ctx, tt.args)
-			
+
 			if (err != nil) != tt.wantErr {
 				t.Errorf("EnsureSandboxRunning() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -1127,6 +1127,170 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 				}
 			},
 		},
+		{
+			// case SetPause: ContainersPaused=True 且 Reason=PauseReleased → 直接跳转 DeletePod，跳过 PauseSucceed 中间态，并立即调用 deletePodAndReserveInstance
+			name: "case SetPause: ContainersPaused=True with PauseReleased - should skip PauseSucceed and go to DeletePod",
+			setupClient: func(c client.Client) {
+				_ = c.Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-released",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationSandboxPause: utils.True,
+						},
+					},
+				})
+			},
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-released",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationSandboxPause: utils.True,
+						},
+					},
+					Status: corev1.PodStatus{
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodConditionType(utils.PodConditionContainersPaused),
+								Status: corev1.ConditionTrue,
+								Reason: utils.PodConditionReasonPauseReleased,
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox-released", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(agentsv1alpha1.SandboxConditionPaused),
+							Status:             metav1.ConditionFalse,
+							Reason:             agentsv1alpha1.SandboxPausedReasonSetPause,
+							LastTransitionTime: now,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
+				if pausedCond == nil || pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonDeletePod {
+					t.Errorf("Expected reason to be DeletePod (skip PauseSucceed), got %v", pausedCond.Reason)
+				}
+				if pausedCond.Status != metav1.ConditionTrue {
+					t.Errorf("Expected condition status to be True, got %v", pausedCond.Status)
+				}
+			},
+		},
+		{
+			// case SetPause: ContainersPaused=True 且 PodFailed+空Reason → 直接跳转 DeletePod，并立即调用 deletePodAndReserveInstance
+			name: "case SetPause: ContainersPaused=True with PodFailed and empty reason - should skip PauseSucceed and go to DeletePod",
+			setupClient: func(c client.Client) {
+				_ = c.Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-failed",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationSandboxPause: utils.True,
+						},
+					},
+				})
+			},
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-failed",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationSandboxPause: utils.True,
+						},
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodFailed,
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodConditionType(utils.PodConditionContainersPaused),
+								Status: corev1.ConditionTrue,
+								Reason: "",
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox-failed", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(agentsv1alpha1.SandboxConditionPaused),
+							Status:             metav1.ConditionFalse,
+							Reason:             agentsv1alpha1.SandboxPausedReasonSetPause,
+							LastTransitionTime: now,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
+				if pausedCond == nil || pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonDeletePod {
+					t.Errorf("Expected reason to be DeletePod (skip PauseSucceed), got %v", pausedCond.Reason)
+				}
+				if pausedCond.Status != metav1.ConditionTrue {
+					t.Errorf("Expected condition status to be True, got %v", pausedCond.Status)
+				}
+			},
+		},
+		{
+			// case SetPause: ContainersPaused=True 但 Reason 不是 PauseReleased 且不是 PodFailed → 正常走 PauseSucceed
+			name: "case SetPause: ContainersPaused=True with normal reason - should go to PauseSucceed",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationSandboxPause: utils.True,
+						},
+					},
+					Status: corev1.PodStatus{
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodConditionType(utils.PodConditionContainersPaused),
+								Status: corev1.ConditionTrue,
+								Reason: "NormalPause",
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(agentsv1alpha1.SandboxConditionPaused),
+							Status:             metav1.ConditionFalse,
+							Reason:             agentsv1alpha1.SandboxPausedReasonSetPause,
+							LastTransitionTime: now,
+						},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				pausedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionPaused))
+				if pausedCond == nil || pausedCond.Reason != SandboxPausedReasonPausedSucceed {
+					t.Errorf("Expected reason to be PausedSucceed, got %v", pausedCond.Reason)
+				}
+				if pausedCond.Status != metav1.ConditionTrue {
+					t.Errorf("Expected condition status to be True, got %v", pausedCond.Status)
+				}
+			},
+		},
 	}
 
 	// 以下测试覆盖 FastResumingGate 开启时的逻辑路径
@@ -1513,17 +1677,17 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 						Namespace: "default",
 						UID:       "3c85db8a-d302-4b8b-a78c-851d2ad9d66f",
 						Annotations: map[string]string{
-							utils.PodAnnotationAcsInstanceId: "acs-j6c00987hcyv45lqc402",
-							utils.PodAnnotationEnablePaused:  "true",
-							"ProviderCreate":                 "done",
-							"alibabacloud.com/cpu-vendors":   "intel",
+							utils.PodAnnotationAcsInstanceId:         "acs-j6c00987hcyv45lqc402",
+							utils.PodAnnotationEnablePaused:          "true",
+							"ProviderCreate":                         "done",
+							"alibabacloud.com/cpu-vendors":           "intel",
 							"alibabacloud.com/pod-ephemeral-storage": "30Gi",
-							"topology.kubernetes.io/region":  "cn-hongkong",
-							"topology.kubernetes.io/zone":    "cn-hongkong-c",
+							"topology.kubernetes.io/region":          "cn-hongkong",
+							"topology.kubernetes.io/zone":            "cn-hongkong-c",
 						},
 						Labels: map[string]string{
 							"alibabacloud.com/compute-class": "general-purpose",
-							"alibabacloud.com/compute-qos":  "default",
+							"alibabacloud.com/compute-qos":   "default",
 						},
 					},
 					Spec: corev1.PodSpec{
@@ -2317,7 +2481,7 @@ func TestAcsControl_createPod(t *testing.T) {
 			status: &agentsv1alpha1.SandboxStatus{
 				UpdateRevision: "test-revision",
 			},
-			wantErr: true,
+			wantErr:  true,
 			validate: nil,
 		},
 		{
@@ -2353,7 +2517,7 @@ func TestAcsControl_createPod(t *testing.T) {
 			status: &agentsv1alpha1.SandboxStatus{
 				UpdateRevision: "test-revision",
 			},
-			wantErr: true,
+			wantErr:  true,
 			validate: nil,
 		},
 	}
@@ -2855,11 +3019,11 @@ func TestAcsGeneratePatchBodyFunc(t *testing.T) {
 
 func TestUpdateSandboxPodInfo(t *testing.T) {
 	tests := []struct {
-		name           string
-		pod            *corev1.Pod
-		initialStatus  *agentsv1alpha1.SandboxStatus
-		configContent  *configuration.SandboxResumeAcsPodPersistentContent
-		validate       func(*testing.T, *agentsv1alpha1.SandboxStatus)
+		name          string
+		pod           *corev1.Pod
+		initialStatus *agentsv1alpha1.SandboxStatus
+		configContent *configuration.SandboxResumeAcsPodPersistentContent
+		validate      func(*testing.T, *agentsv1alpha1.SandboxStatus)
 	}{
 		{
 			name: "basic update without configuration",
@@ -2916,24 +3080,24 @@ func TestUpdateSandboxPodInfo(t *testing.T) {
 					Namespace: "default",
 					UID:       "3c85db8a-d302-4b8b-a78c-851d2ad9d66f",
 					Annotations: map[string]string{
-						utils.PodAnnotationAcsInstanceId:  "acs-j6c00987hcyv45lqc402",
-						utils.PodAnnotationEnablePaused:   "true",
-						"ProviderCreate":                  "done",
-						"alibabacloud.com/cpu-vendors":    "intel",
+						utils.PodAnnotationAcsInstanceId:         "acs-j6c00987hcyv45lqc402",
+						utils.PodAnnotationEnablePaused:          "true",
+						"ProviderCreate":                         "done",
+						"alibabacloud.com/cpu-vendors":           "intel",
 						"alibabacloud.com/pod-ephemeral-storage": "30Gi",
-						"alibabacloud.com/pod-use-spec":   "1-2Gi",
-						"alibabacloud.com/required-timezone": "Asia/Shanghai",
-						"alibabacloud.com/schedule-result": "finished",
-						"kubernetes.io/pod-stream-port":   "10250",
-						"kubernetes.io/resource-type":     "serverless",
-						"topology.kubernetes.io/region":   "cn-hongkong",
-						"topology.kubernetes.io/zone":     "cn-hongkong-c",
-						"non-persistent-annotation":       "should-be-ignored",
+						"alibabacloud.com/pod-use-spec":          "1-2Gi",
+						"alibabacloud.com/required-timezone":     "Asia/Shanghai",
+						"alibabacloud.com/schedule-result":       "finished",
+						"kubernetes.io/pod-stream-port":          "10250",
+						"kubernetes.io/resource-type":            "serverless",
+						"topology.kubernetes.io/region":          "cn-hongkong",
+						"topology.kubernetes.io/zone":            "cn-hongkong-c",
+						"non-persistent-annotation":              "should-be-ignored",
 					},
 					Labels: map[string]string{
 						"alibabacloud.com/compute-class": "general-purpose",
-						"alibabacloud.com/compute-qos":  "default",
-						"non-persistent-label":          "should-be-ignored",
+						"alibabacloud.com/compute-qos":   "default",
+						"non-persistent-label":           "should-be-ignored",
 					},
 				},
 				Spec: corev1.PodSpec{
@@ -3073,6 +3237,93 @@ func TestUpdateSandboxPodInfo(t *testing.T) {
 			// Validate results
 			if tt.validate != nil {
 				tt.validate(t, tt.initialStatus)
+			}
+		})
+	}
+}
+
+func TestIsPodReleasedAfterPaused(t *testing.T) {
+	tests := []struct {
+		name     string
+		pod      *corev1.Pod
+		cond     *corev1.PodCondition
+		expected bool
+	}{
+		{
+			name:     "cond is nil - should return false",
+			pod:      &corev1.Pod{},
+			cond:     nil,
+			expected: false,
+		},
+		{
+			name: "reason is PauseReleased - should return true",
+			pod:  &corev1.Pod{},
+			cond: &corev1.PodCondition{
+				Type:   corev1.PodConditionType(utils.PodConditionContainersPaused),
+				Status: corev1.ConditionTrue,
+				Reason: utils.PodConditionReasonPauseReleased,
+			},
+			expected: true,
+		},
+		{
+			name: "PodFailed with empty reason - should return true",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{
+					Phase: corev1.PodFailed,
+				},
+			},
+			cond: &corev1.PodCondition{
+				Type:   corev1.PodConditionType(utils.PodConditionContainersPaused),
+				Status: corev1.ConditionTrue,
+				Reason: "",
+			},
+			expected: true,
+		},
+		{
+			name: "PodFailed with non-empty reason - should return false",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{
+					Phase: corev1.PodFailed,
+				},
+			},
+			cond: &corev1.PodCondition{
+				Type:   corev1.PodConditionType(utils.PodConditionContainersPaused),
+				Status: corev1.ConditionTrue,
+				Reason: "SomeOtherReason",
+			},
+			expected: false,
+		},
+		{
+			name: "PodRunning with empty reason - should return false",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{
+					Phase: corev1.PodRunning,
+				},
+			},
+			cond: &corev1.PodCondition{
+				Type:   corev1.PodConditionType(utils.PodConditionContainersPaused),
+				Status: corev1.ConditionTrue,
+				Reason: "",
+			},
+			expected: false,
+		},
+		{
+			name: "normal pause reason - should return false",
+			pod:  &corev1.Pod{},
+			cond: &corev1.PodCondition{
+				Type:   corev1.PodConditionType(utils.PodConditionContainersPaused),
+				Status: corev1.ConditionTrue,
+				Reason: "NormalPause",
+			},
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := isPodReleasedAfterPaused(tt.pod, tt.cond)
+			if result != tt.expected {
+				t.Errorf("isPodReleasedAfterPaused() = %v, want %v", result, tt.expected)
 			}
 		})
 	}
