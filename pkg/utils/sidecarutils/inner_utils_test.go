@@ -47,6 +47,14 @@ func (m *mockCacheProvider) GetCheckpoint(checkpointID string) (*agentsv1alpha1.
 	return nil, nil
 }
 
+func (m *mockCacheProvider) GetSandboxSet(name string) (*agentsv1alpha1.SandboxSet, error) {
+	return nil, nil
+}
+
+func (m *mockCacheProvider) ListSandboxSets(namespace string) ([]*agentsv1alpha1.SandboxSet, error) {
+	return nil, nil
+}
+
 func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 	tests := []struct {
 		name                   string

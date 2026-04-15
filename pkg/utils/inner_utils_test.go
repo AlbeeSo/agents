@@ -111,7 +111,7 @@ func TestInjectResumedPod(t *testing.T) {
 						},
 						Labels: map[string]string{
 							"alibabacloud.com/compute-class": "general-purpose",
-							"alibabacloud.com/compute-qos":  "default",
+							"alibabacloud.com/compute-qos":   "default",
 						},
 					},
 				},
