@@ -2752,6 +2752,40 @@ func TestGenerateAcsPodFromSandbox(t *testing.T) {
 			},
 		},
 		{
+			name: "user explicitly set EnablePaused to false, should not override",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+					UID:       "test-uid",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							ObjectMeta: metav1.ObjectMeta{
+								Annotations: map[string]string{
+									utils.PodAnnotationEnablePaused: "false",
+								},
+							},
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{Name: "nginx", Image: "nginx:latest"},
+								},
+							},
+						},
+					},
+				},
+			},
+			revision: "rev-001",
+			wantErr:  false,
+			validate: func(t *testing.T, pod *corev1.Pod) {
+				// Should keep the user-set value (false), not override to true
+				if pod.Annotations[utils.PodAnnotationEnablePaused] != "false" {
+					t.Errorf("Expected enable-paused annotation to remain false (user-set value), got %s", pod.Annotations[utils.PodAnnotationEnablePaused])
+				}
+			},
+		},
+		{
 			name: "with PersistentContents, should set annotation",
 			box: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{

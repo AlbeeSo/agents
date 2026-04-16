@@ -421,7 +421,10 @@ func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agen
 		return nil, err
 	}
 	// 开启 ACS 休眠/唤醒能力
-	pod.Annotations[utils.PodAnnotationEnablePaused] = utils.True
+	// 允许用户显示配置 false，进而关闭 休眠/唤醒 能力
+	if _, ok := pod.Annotations[utils.PodAnnotationEnablePaused]; !ok {
+		pod.Annotations[utils.PodAnnotationEnablePaused] = utils.True
+	}
 	// ACS 场景，如果用户不配置，默认为false
 	if pod.Spec.AutomountServiceAccountToken == nil {
 		pod.Spec.AutomountServiceAccountToken = pointer.Bool(false)
