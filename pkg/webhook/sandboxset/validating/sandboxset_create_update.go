@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 
 	apicorev1 "k8s.io/api/core/v1"
@@ -105,9 +106,11 @@ func validateSandboxSetSpec(spec agentsv1alpha1.SandboxSetSpec, fldPath *field.P
 	if spec.EmbeddedSandboxTemplate.Template != nil {
 		errList = append(errList, validateLabelsAndAnnotations(spec.Template.ObjectMeta, fldPath.Child("template"))...)
 		errList = append(errList, validateSandboxSetPodTemplateSpec(spec, fldPath)...)
-		// inner code
-		for _, validator := range extravalidation.GetExtraPodTemplateValidators() {
-			errList = append(errList, validator(*spec.Template, fldPath.Child("template"))...)
+		// inner code: only validate when persistentContents contains memory
+		if slices.Contains(spec.PersistentContents, agentsv1alpha1.PersistentContentMemory) {
+			for _, validator := range extravalidation.GetExtraPodTemplateValidators() {
+				errList = append(errList, validator(*spec.Template, fldPath.Child("template"))...)
+			}
 		}
 	}
 
