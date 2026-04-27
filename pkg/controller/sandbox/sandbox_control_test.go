@@ -65,9 +65,9 @@ func TestNewSandboxControl(t *testing.T) {
 			}
 
 			if tt.wantControl {
-				ctrl, ok := controls[core.CommonControlName]
+				ctrl, ok := controls[core.AcsControlName]
 				if !ok {
-					t.Fatalf("NewSandboxControl() missing key %q", core.CommonControlName)
+					t.Fatalf("NewSandboxControl() missing key %q", core.AcsControlName)
 				}
 				if ctrl == nil {
 					t.Fatal("NewSandboxControl() common control is nil")

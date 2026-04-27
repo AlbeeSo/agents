@@ -45,6 +45,8 @@ type acsControl struct {
 	recorder             record.EventRecorder
 	inplaceUpdateControl *inplaceupdate.InPlaceUpdateControl
 	rateLimiter          *RateLimiter
+	// common control
+	cControl SandboxControl
 }
 
 func NewAcsControl(c client.Client, recorder record.EventRecorder, rl *RateLimiter) SandboxControl {
@@ -54,6 +56,8 @@ func NewAcsControl(c client.Client, recorder record.EventRecorder, rl *RateLimit
 		rateLimiter: rl,
 	}
 	control.inplaceUpdateControl = inplaceupdate.NewInPlaceUpdateControl(control.Client, AcsGeneratePatchBodyFunc)
+	cControl := NewCommonControl(c, recorder, rl)
+	control.cControl = cControl
 	return control
 }
 
@@ -72,37 +76,15 @@ func (r *acsControl) EnsureSandboxRunning(ctx context.Context, args EnsureFuncAr
 		// Sandbox 托管 Pod 进入到 Running 才会使 Sandbox 进入 Running 阶段
 		// 旁路 Sandbox Pod 由于状态不可预测，将会尽快使 Sandbox 进入 Running 阶段
 		newStatus.Phase = agentsv1alpha1.SandboxRunning
-		pCond := utils.GetPodCondition(&pod.Status, corev1.PodReady)
-		cond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionReady))
-		if cond == nil {
-			cond = &metav1.Condition{
-				Type:               string(agentsv1alpha1.SandboxConditionReady),
-				Status:             metav1.ConditionFalse,
-				LastTransitionTime: metav1.Now(),
-				Reason:             agentsv1alpha1.SandboxReadyReasonPodReady,
-			}
-		}
-		if pCond != nil && string(pCond.Status) != string(cond.Status) {
-			logf.FromContext(ctx).Info("pod ready status changed", "phase", args.NewStatus.Phase,
-				"old", pCond.Status, "new", cond.Status)
-			cond.Status = metav1.ConditionStatus(pCond.Status)
-			cond.LastTransitionTime = pCond.LastTransitionTime
-		}
-		utils.SetSandboxCondition(newStatus, *cond)
-		updateCond := metav1.Condition{
-			Type:               string(agentsv1alpha1.SandboxConditionInplaceUpdate),
-			Status:             metav1.ConditionTrue,
-			Reason:             agentsv1alpha1.SandboxInplaceUpdateReasonSucceeded,
-			LastTransitionTime: metav1.Now(),
-		}
-		utils.SetSandboxCondition(newStatus, updateCond)
-		updateSandboxPodInfo(pod, newStatus)
+		syncSandboxStatusFromPod(pod, newStatus)
+		//同步 ACS 相关配置
+		syncAcsInfoFromPod(pod, newStatus)
 	}
 	return 0, nil
 }
 
 func (r *acsControl) EnsureSandboxUpdated(ctx context.Context, args EnsureFuncArgs) error {
-	pod, _, newStatus := args.Pod, args.Box, args.NewStatus
+	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
 	// Running 状态如果 Pod 不在了，应该是异常情况。
 	if pod == nil {
 		newStatus.Phase = agentsv1alpha1.SandboxFailed
@@ -110,29 +92,19 @@ func (r *acsControl) EnsureSandboxUpdated(ctx context.Context, args EnsureFuncAr
 		return nil
 	}
 
-	updateSandboxPodInfo(pod, newStatus)
-	// inplace update
-	done, err := r.handleInplaceUpdateSandbox(ctx, args)
-	if err != nil {
-		return err
-	} else if !done {
-		return nil
-	}
-
-	pCond := utils.GetPodCondition(&pod.Status, corev1.PodReady)
-	cond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionReady))
-	if pCond != nil && string(pCond.Status) != string(cond.Status) {
-		cond.Status = metav1.ConditionStatus(pCond.Status)
-		cond.LastTransitionTime = pCond.LastTransitionTime
-	}
-	for _, cStatus := range pod.Status.ContainerStatuses {
-		// indicating container startup failure
-		if cond.Status == metav1.ConditionFalse && cStatus.State.Waiting != nil {
-			cond.Reason = agentsv1alpha1.SandboxReadyReasonStartContainerFailed
-			cond.Message = cStatus.State.Waiting.Message
+	// For non-Recreate upgrade policy (e.g., sandbox-manager triggered inplace update via annotation),
+	// perform inplace update directly without entering the full upgrade lifecycle (PreUpgrade -> UpgradePod -> PostUpgrade).
+	if box.Spec.UpgradePolicy == nil || box.Spec.UpgradePolicy.Type != agentsv1alpha1.SandboxUpgradePolicyRecreate {
+		done, err := r.handleInplaceUpdateSandbox(ctx, args)
+		if err != nil {
+			return err
+		} else if !done {
+			return nil
 		}
 	}
-	utils.SetSandboxCondition(newStatus, *cond)
+	syncSandboxStatusFromPod(pod, newStatus)
+	//同步 ACS 相关配置
+	syncAcsInfoFromPod(pod, newStatus)
 	return nil
 }
 
@@ -327,23 +299,15 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 		}
 		// only pod ready, sandbox transfer to running phase
 		newStatus.Phase = agentsv1alpha1.SandboxRunning
-		rCond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionReady))
-		if rCond == nil {
-			rCond = &metav1.Condition{
-				Type:               string(agentsv1alpha1.SandboxConditionReady),
-				Status:             metav1.ConditionFalse,
-				LastTransitionTime: metav1.Now(),
-				Reason:             agentsv1alpha1.SandboxReadyReasonPodReady,
-			}
-		}
-		if string(pCond.Status) != string(rCond.Status) {
-			rCond.Status = metav1.ConditionStatus(pCond.Status)
-			rCond.LastTransitionTime = pCond.LastTransitionTime
-		}
-		utils.SetSandboxCondition(newStatus, *rCond)
-		updateSandboxPodInfo(pod, newStatus)
+		syncSandboxStatusFromPod(pod, newStatus)
+		//同步 ACS 相关配置
+		syncAcsInfoFromPod(pod, newStatus)
 	}
 	return nil
+}
+
+func (r *acsControl) EnsureSandboxUpgraded(ctx context.Context, args EnsureFuncArgs) (retErr error) {
+	return r.cControl.EnsureSandboxUpgraded(ctx, args)
 }
 
 func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFuncArgs) error {
@@ -492,72 +456,16 @@ func (r *acsControl) handleInplaceUpdateSandbox(ctx context.Context, args Ensure
 }
 
 func AcsGeneratePatchBodyFunc(opts inplaceupdate.InPlaceUpdateOptions) string {
-	box, pod, revision := opts.Box, opts.Pod, opts.Revision
-	state := &inplaceupdate.InPlaceUpdateState{
-		Revision:              revision,
-		UpdateTimestamp:       metav1.Now(),
-		LastContainerStatuses: map[string]inplaceupdate.InPlaceUpdateContainerStatus{},
-	}
-	// container.name -> container
-	originContainers := map[string]corev1.Container{}
-	for i := range box.Spec.Template.Spec.Containers {
-		obj := box.Spec.Template.Spec.Containers[i]
-		originContainers[obj.Name] = obj
-	}
-	// container.name -> imageId
-	originStatus := map[string]string{}
-	for _, status := range pod.Status.ContainerStatuses {
-		originStatus[status.Name] = status.ImageID
-	}
-
-	patchSpec := corev1.PodSpec{}
-	for i := range pod.Spec.Containers {
-		container := pod.Spec.Containers[i]
-		origin, ok := originContainers[container.Name]
-		if !ok {
-			continue
-		}
-		if origin.Image == container.Image {
-			continue
-		}
-		patchContainer := corev1.Container{
-			Name:  container.Name,
-			Image: origin.Image,
-		}
-		patchSpec.Containers = append(patchSpec.Containers, patchContainer)
-		state.UpdateImages = true
-		imageId := originStatus[container.Name]
-		state.LastContainerStatuses[container.Name] = inplaceupdate.InPlaceUpdateContainerStatus{
-			ImageID: imageId,
-		}
-	}
-	if len(patchSpec.Containers) == 0 {
-		return ""
-	}
-
-	annotations := map[string]string{
-		inplaceupdate.PodAnnotationInPlaceUpdateStateKey: utils.DumpJson(state),
+	opts.ExtensionAnnotations = map[string]string{
 		// sandbox 原地升级场景：
 		// 1. 在 sandbox 创建的时候需要吧 imagecache 关闭掉（这部分配置在 sandboxset 用户加上的）
 		// 2. 在原地升级的时候，需要把开关再打开
 		utils.PodAnnotationEnableAcsImageCacheOld: "true",
 		utils.PodAnnotationEnableAcsImageCacheNew: "true",
 	}
-	labels := map[string]string{
-		agentsv1alpha1.PodLabelTemplateHash: revision,
-	}
-	return fmt.Sprintf(`{"metadata":{"annotations":%s,"labels":%s},"spec":%s}`, utils.DumpJson(annotations), utils.DumpJson(labels), utils.DumpJson(patchSpec))
+	return inplaceupdate.DefaultGeneratePatchBodyFunc(opts)
 }
-
-// updateSandboxPodInfo updates sandbox status with pod information for resume scenarios.
-func updateSandboxPodInfo(pod *corev1.Pod, newStatus *agentsv1alpha1.SandboxStatus) {
-	newStatus.NodeName = pod.Spec.NodeName
-	newStatus.SandboxIp = pod.Status.PodIP
-	newStatus.PodInfo = agentsv1alpha1.PodInfo{
-		PodIP:    pod.Status.PodIP,
-		NodeName: pod.Spec.NodeName,
-		PodUID:   pod.UID,
-	}
+func syncAcsInfoFromPod(pod *corev1.Pod, newStatus *agentsv1alpha1.SandboxStatus) {
 	// resume pod 时需要带上这些 annotations
 	newStatus.PodInfo.Annotations = map[string]string{
 		utils.PodAnnotationRecoverFromInstanceID: pod.Annotations[utils.PodAnnotationAcsInstanceId],

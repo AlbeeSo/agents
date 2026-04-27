@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/utils"
@@ -671,8 +673,8 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 			args: EnsureFuncArgs{
 				Pod: &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
-						Name:        "test-sandbox",
-						Namespace:   "default",
+						Name:      "test-sandbox",
+						Namespace: "default",
 						Annotations: map[string]string{
 							// Missing pause annotations
 						},
@@ -1930,6 +1932,103 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 			},
 		},
 		{
+			// createPod 返回 AlreadyExists 错误，应返回 nil（等待 informer 缓存）
+			name: "pod is nil and createPod returns AlreadyExists - should return nil",
+			setupClient: func(c client.Client) {
+				// 预先创建同名 Pod，使 createPod 触发 AlreadyExists
+				_ = c.Create(context.Background(), &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-already-exists",
+						Namespace: "default",
+					},
+				})
+			},
+			args: EnsureFuncArgs{
+				Pod: nil,
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-already-exists",
+						Namespace: "default",
+					},
+					Spec: agentsv1alpha1.SandboxSpec{
+						EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+							Template: &corev1.PodTemplateSpec{
+								Spec: corev1.PodSpec{
+									Containers: []corev1.Container{
+										{Name: "c", Image: "nginx:latest"},
+									},
+								},
+							},
+						},
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					UpdateRevision: "rev-1",
+					Phase:          agentsv1alpha1.SandboxResuming,
+					PodInfo: agentsv1alpha1.PodInfo{
+						Annotations: map[string]string{},
+						Labels:      map[string]string{},
+					},
+				},
+			},
+			wantErr: false,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase != agentsv1alpha1.SandboxResuming {
+					t.Errorf("Expected phase to remain Resuming when pod already exists, got %v", status.Phase)
+				}
+			},
+		},
+		{
+			// createPod 返回非 AlreadyExists 错误（TemplateRef 引用不存在的模板），应返回 error
+			name: "pod is nil and createPod returns other error - should return error",
+			args: EnsureFuncArgs{
+				Pod: nil,
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-create-err",
+						Namespace: "default",
+					},
+					Spec: agentsv1alpha1.SandboxSpec{
+						EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+							TemplateRef: &agentsv1alpha1.SandboxTemplateRef{Name: "non-existent-template"},
+						},
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{
+					UpdateRevision: "rev-1",
+					Phase:          agentsv1alpha1.SandboxResuming,
+					PodInfo: agentsv1alpha1.PodInfo{
+						Annotations: map[string]string{},
+						Labels:      map[string]string{},
+					},
+				},
+			},
+			wantErr: true,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {},
+		},
+		{
+			// Patch 移除 pause annotation 失败，应返回 error
+			name: "pod has pause annotation but patch fails - should return error",
+			// 不调用 setupClient 预创建 Pod，因此 fake client 的 Patch 会因找不到对象而报错
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sandbox-patch-fail",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationSandboxPause: utils.True,
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-sandbox-patch-fail", Namespace: "default"},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{},
+			},
+			wantErr: true,
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {},
+		},
+		{
 			// pod Running 但 pCond.Status == False，不应切换到 Running，覆盖行 302-304
 			name: "pod is running but pCond is False - should not change phase",
 			args: EnsureFuncArgs{
@@ -2284,10 +2383,189 @@ func TestAcsControl_EnsureSandboxTerminated(t *testing.T) {
 	}
 }
 
+func TestAcsControl_EnsureSandboxTerminated_ErrorPaths(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = agentsv1alpha1.AddToScheme(scheme)
+
+	tests := []struct {
+		name      string
+		args      EnsureFuncArgs
+		buildFn   func() client.Client
+		wantErr   bool
+		errMsg    string
+	}{
+		{
+			name: "paused sandbox patch annotation fails",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sbx-patch-fail",
+						Namespace: "default",
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sbx-patch-fail",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.SandboxAnnotationEnableVKDeleteInstance: utils.False,
+						},
+					},
+					Spec: agentsv1alpha1.SandboxSpec{
+						Paused: true,
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{},
+			},
+			buildFn: func() client.Client {
+				sbx := &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sbx-patch-fail",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.SandboxAnnotationEnableVKDeleteInstance: utils.False,
+						},
+					},
+					Spec: agentsv1alpha1.SandboxSpec{
+						Paused: true,
+					},
+				}
+				return fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithObjects(sbx).
+					WithInterceptorFuncs(interceptor.Funcs{
+						Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+							return fmt.Errorf("patch error")
+						},
+					}).
+					Build()
+			},
+			wantErr: true,
+			errMsg:  "patch error",
+		},
+		{
+			name: "paused sandbox with VK delete annotation already set - wait path",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sbx-vk-wait",
+						Namespace: "default",
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sbx-vk-wait",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.SandboxAnnotationEnableVKDeleteInstance: utils.True,
+						},
+					},
+					Spec: agentsv1alpha1.SandboxSpec{
+						Paused: true,
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{},
+			},
+			buildFn: func() client.Client {
+				sbx := &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sbx-vk-wait",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.SandboxAnnotationEnableVKDeleteInstance: utils.True,
+						},
+					},
+					Spec: agentsv1alpha1.SandboxSpec{
+						Paused: true,
+					},
+				}
+				return fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithObjects(sbx).
+					Build()
+			},
+			wantErr: false,
+		},
+		{
+			name: "non-paused sandbox delete pod returns non-NotFound error",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sbx-delete-fail",
+						Namespace: "default",
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sbx-delete-fail",
+						Namespace: "default",
+					},
+					Spec: agentsv1alpha1.SandboxSpec{
+						Paused: false,
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{},
+			},
+			buildFn: func() client.Client {
+				sbx := &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sbx-delete-fail",
+						Namespace: "default",
+					},
+					Spec: agentsv1alpha1.SandboxSpec{
+						Paused: false,
+					},
+				}
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-sbx-delete-fail",
+						Namespace: "default",
+					},
+				}
+				return fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithObjects(sbx, pod).
+					WithInterceptorFuncs(interceptor.Funcs{
+						Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+							return fmt.Errorf("delete error")
+						},
+					}).
+					Build()
+			},
+			wantErr: true,
+			errMsg:  "delete error",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := tt.buildFn()
+			control := NewAcsControl(c, record.NewFakeRecorder(10), NewRateLimiter())
+
+			ctx := context.Background()
+			err := control.EnsureSandboxTerminated(ctx, tt.args)
+
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("expected error but got nil")
+				} else if tt.errMsg != "" && !strings.Contains(err.Error(), tt.errMsg) {
+					t.Errorf("expected error containing %q, got %q", tt.errMsg, err.Error())
+				}
+			} else {
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestAcsControl_createPod(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = agentsv1alpha1.AddToScheme(scheme)
+
 
 	tests := []struct {
 		name        string
@@ -2668,6 +2946,161 @@ func TestAcsControl_deletePodAndReserveInstance(t *testing.T) {
 	}
 }
 
+func TestAcsControl_deletePodAndReserveInstance_ErrorPaths(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = agentsv1alpha1.AddToScheme(scheme)
+
+	tests := []struct {
+		name    string
+		pod     *corev1.Pod
+		buildFn func() client.Client
+		wantErr bool
+		errMsg  string
+	}{
+		{
+			name: "patch ReserveInstance annotation fails - should return error",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test-pod-patch-fail",
+					Namespace:   "default",
+					Annotations: map[string]string{},
+				},
+			},
+			buildFn: func() client.Client {
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        "test-pod-patch-fail",
+						Namespace:   "default",
+						Annotations: map[string]string{},
+					},
+				}
+				return fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithObjects(pod).
+					WithInterceptorFuncs(interceptor.Funcs{
+						Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+							return fmt.Errorf("patch error")
+						},
+					}).
+					Build()
+			},
+			wantErr: true,
+			errMsg:  "patch error",
+		},
+		{
+			name: "pod with ReserveInstance annotation - delete returns non-NotFound error",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-pod-delete-fail",
+					Namespace: "default",
+					Annotations: map[string]string{
+						utils.PodAnnotationReserveInstance: utils.True,
+					},
+				},
+			},
+			buildFn: func() client.Client {
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-pod-delete-fail",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationReserveInstance: utils.True,
+						},
+					},
+				}
+				return fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithObjects(pod).
+					WithInterceptorFuncs(interceptor.Funcs{
+						Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+							return fmt.Errorf("delete error")
+						},
+					}).
+					Build()
+			},
+			wantErr: true,
+			errMsg:  "delete error",
+		},
+		{
+			name: "pod without ReserveInstance - patch succeeds then delete returns non-NotFound error",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test-pod-patch-ok-delete-fail",
+					Namespace:   "default",
+					Annotations: map[string]string{},
+				},
+			},
+			buildFn: func() client.Client {
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        "test-pod-patch-ok-delete-fail",
+						Namespace:   "default",
+						Annotations: map[string]string{},
+					},
+				}
+				return fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithObjects(pod).
+					WithInterceptorFuncs(interceptor.Funcs{
+						Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+							return fmt.Errorf("delete error")
+						},
+					}).
+					Build()
+			},
+			wantErr: true,
+			errMsg:  "delete error",
+		},
+		{
+			name: "pod with ReserveInstance annotation value not true - should patch then delete",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-pod-reserve-false",
+					Namespace: "default",
+					Annotations: map[string]string{
+						utils.PodAnnotationReserveInstance: "false",
+					},
+				},
+			},
+			buildFn: func() client.Client {
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "test-pod-reserve-false",
+						Namespace: "default",
+						Annotations: map[string]string{
+							utils.PodAnnotationReserveInstance: "false",
+						},
+					},
+				}
+				return fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithObjects(pod).
+					Build()
+			},
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := tt.buildFn()
+			control := NewAcsControl(c, record.NewFakeRecorder(10), NewRateLimiter()).(*acsControl)
+			err := control.deletePodAndReserveInstance(context.Background(), tt.pod)
+			if tt.wantErr {
+				if err == nil {
+					t.Error("Expected error but got none")
+				} else if tt.errMsg != "" && !strings.Contains(err.Error(), tt.errMsg) {
+					t.Errorf("Expected error containing %q, got %q", tt.errMsg, err.Error())
+				}
+			}
+			if !tt.wantErr && err != nil {
+				t.Errorf("Unexpected error: %v", err)
+			}
+		})
+	}
+}
+
 func TestGenerateAcsPodFromSandbox(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
@@ -2895,7 +3328,7 @@ func TestAcsGeneratePatchBodyFunc(t *testing.T) {
 				},
 				Revision: "test-revision",
 			},
-			expected: "", // Should return empty string when no changes
+			expected: "metadata-only", // No container changes, but should still have extension annotations and revision label
 		},
 		{
 			name: "container image change",
@@ -3006,9 +3439,19 @@ func TestAcsGeneratePatchBodyFunc(t *testing.T) {
 
 			// For the image change case, we can't do exact string comparison due to timestamp
 			// So we'll check that the result contains expected elements
-			if tt.expected == "" {
-				if result != "" {
-					t.Errorf("Expected empty string, got %v", result)
+			if tt.expected == "metadata-only" {
+				// No container changes, but extension annotations and revision label should be present
+				if !strings.Contains(result, `"image.alibabacloud.com/enable-image-cache":"true"`) {
+					t.Error("Result should contain new ACS image cache annotation")
+				}
+				if !strings.Contains(result, `"registry.alibabacloud.com/enable-image-cache":"true"`) {
+					t.Error("Result should contain old ACS image cache annotation")
+				}
+				if !strings.Contains(result, `"pod-template-hash":"test-revision"`) {
+					t.Error("Result should contain revision label")
+				}
+				if strings.Contains(result, `"spec"`) {
+					t.Error("Result should not contain spec changes when no container changes")
 				}
 			} else if tt.expected == "multiple" {
 				// Check for multiple containers
@@ -3266,12 +3709,11 @@ func TestUpdateSandboxPodInfo(t *testing.T) {
 			defer configuration.SetSandboxResumeAcsPodPersistentContentForTest(nil)
 
 			// Call the function
-			updateSandboxPodInfo(tt.pod, tt.initialStatus)
+			syncSandboxStatusFromPod(tt.pod, tt.initialStatus)
+			//同步 ACS 相关配置
+			syncAcsInfoFromPod(tt.pod, tt.initialStatus)
 
-			// Validate results
-			if tt.validate != nil {
-				tt.validate(t, tt.initialStatus)
-			}
+			tt.validate(t, tt.initialStatus)
 		})
 	}
 }
