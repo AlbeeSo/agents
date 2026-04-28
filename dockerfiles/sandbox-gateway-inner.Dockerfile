@@ -1,4 +1,4 @@
-FROM hub.docker.alibaba-inc.com/chorus-ci/golang:1.24 AS builder
+FROM hub.docker.alibaba-inc.com/chorus-ci/golang:1.25 AS builder
 
 WORKDIR /build
 COPY go.mod go.sum ./
