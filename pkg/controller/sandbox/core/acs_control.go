@@ -262,6 +262,17 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 			return err
 		}
 	}
+
+	ResourceVersionExpectations.Observe(pod)
+	if isSatisfied, unsatisfiedDuration := ResourceVersionExpectations.IsSatisfied(pod); !isSatisfied {
+		if unsatisfiedDuration < expectations.ExpectationTimeout {
+			klog.InfoS("Not satisfied resourceVersion for Pod, wait for cache event", "pod", klog.KObj(pod))
+			return nil
+		}
+		klog.InfoS("ResourceVersionExpectations unsatisfied overtime for Pod, wait for cache event timeout", "timeout", unsatisfiedDuration)
+		ResourceVersionExpectations.Delete(pod)
+	}
+
 	// ACS场景Resume逻辑如下：
 	// 1. 创建Pod带上 podInfo 中记录的 annotations、labels
 	// 2. 创建 Pod 增加一个额外的 annotations ops.alibabacloud.com/recreating
@@ -434,6 +445,9 @@ func (r *acsControl) resumeAcsPod(ctx context.Context, pod *corev1.Pod) error {
 		logger.Error(err, "resume and patch pod failed")
 		return err
 	}
+	// 这个场景出现过 sandbox controller 多次patch的情况，极端场景下，sandbox patch 之后，vk 处理了，然后 sandbox 又进行了patch
+	// 这种情况，会导致Sandbox处于没办法唤醒的情况。因此，sandbox controller 需要保证不会patch两次。
+	ResourceVersionExpectations.Expect(rcvObject)
 	logger.Info("resume and patch pod success with hibernate")
 	return nil
 }
