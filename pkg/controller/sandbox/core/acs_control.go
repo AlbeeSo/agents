@@ -49,14 +49,14 @@ type acsControl struct {
 	cControl SandboxControl
 }
 
-func NewAcsControl(c client.Client, recorder record.EventRecorder, rl *RateLimiter) SandboxControl {
+func NewAcsControl(args SandboxControlArgs) SandboxControl {
 	control := &acsControl{
-		Client:      c,
-		recorder:    recorder,
-		rateLimiter: rl,
+		Client:      args.Client,
+		recorder:    args.Recorder,
+		rateLimiter: args.RateLimiter,
 	}
 	control.inplaceUpdateControl = inplaceupdate.NewInPlaceUpdateControl(control.Client, AcsGeneratePatchBodyFunc)
-	cControl := NewCommonControl(c, recorder, rl)
+	cControl := NewCommonControl(args)
 	control.cControl = cControl
 	return control
 }

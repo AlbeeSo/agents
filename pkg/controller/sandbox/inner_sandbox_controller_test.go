@@ -1,4 +1,4 @@
-/*
+/*/*
 Copyright 2026.
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -189,12 +189,12 @@ func TestSandboxReconciler_CreateSandboxFromPod(t *testing.T) {
 				if sandbox.Annotations["key1"] != "value1" {
 					t.Errorf("expected annotation key1=value1, got %s", sandbox.Annotations["key1"])
 				}
-				
+
 				// 验证高优先级注解
 				if sandbox.Annotations[agentsv1alpha1.SandboxAnnotationPriority] != "100" {
 					t.Errorf("expected priority annotation to be 100, got %s", sandbox.Annotations[agentsv1alpha1.SandboxAnnotationPriority])
 				}
-				
+
 				// 验证 hash annotation
 				if sandbox.Annotations[agentsv1alpha1.SandboxHashWithoutImageAndResources] == "" {
 					t.Errorf("expected hash annotation to be set")

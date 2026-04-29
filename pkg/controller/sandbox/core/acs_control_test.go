@@ -327,7 +327,12 @@ func TestAcsControl_EnsureSandboxRunning(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := fake.NewClientBuilder().WithScheme(scheme).Build()
-			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
+			args := SandboxControlArgs{
+				Client:      client,
+				Recorder:    record.NewFakeRecorder(10),
+				RateLimiter: NewRateLimiter(),
+			}
+			control := NewAcsControl(args)
 
 			ctx := context.Background()
 			_, err := control.EnsureSandboxRunning(ctx, tt.args)
@@ -563,7 +568,12 @@ func TestAcsControl_EnsureSandboxUpdated(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := fake.NewClientBuilder().WithScheme(scheme).Build()
-			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
+			args := SandboxControlArgs{
+				Client:      client,
+				Recorder:    record.NewFakeRecorder(10),
+				RateLimiter: NewRateLimiter(),
+			}
+			control := NewAcsControl(args)
 
 			ctx := context.Background()
 			err := control.EnsureSandboxUpdated(ctx, tt.args)
@@ -673,8 +683,8 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 			args: EnsureFuncArgs{
 				Pod: &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
-						Name:      "test-sandbox",
-						Namespace: "default",
+						Name:        "test-sandbox",
+						Namespace:   "default",
 						Annotations: map[string]string{
 							// Missing pause annotations
 						},
@@ -1314,7 +1324,12 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 				tt.args.Box.CreationTimestamp = afterCutoffTime
 			}
 
-			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
+			args := SandboxControlArgs{
+				Client:      client,
+				Recorder:    record.NewFakeRecorder(10),
+				RateLimiter: NewRateLimiter(),
+			}
+			control := NewAcsControl(args)
 
 			ctx := context.Background()
 			err := control.EnsureSandboxPaused(ctx, tt.args)
@@ -1365,7 +1380,12 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 		_ = fakeClient.Create(context.Background(), pod)
 
-		control := NewAcsControl(fakeClient, record.NewFakeRecorder(10), NewRateLimiter())
+		cargs := SandboxControlArgs{
+			Client:      fakeClient,
+			Recorder:    record.NewFakeRecorder(10),
+			RateLimiter: NewRateLimiter(),
+		}
+		control := NewAcsControl(cargs)
 		ctx := context.Background()
 
 		err := control.EnsureSandboxPaused(ctx, args)
@@ -1421,7 +1441,12 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 		_ = fakeClient.Create(context.Background(), pod)
 
-		control := NewAcsControl(fakeClient, record.NewFakeRecorder(10), NewRateLimiter())
+		cargs := SandboxControlArgs{
+			Client:      fakeClient,
+			Recorder:    record.NewFakeRecorder(10),
+			RateLimiter: NewRateLimiter(),
+		}
+		control := NewAcsControl(cargs)
 		ctx := context.Background()
 
 		err := control.EnsureSandboxPaused(ctx, args)
@@ -2003,7 +2028,7 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 					},
 				},
 			},
-			wantErr: true,
+			wantErr:  true,
 			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {},
 		},
 		{
@@ -2025,7 +2050,7 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 				},
 				NewStatus: &agentsv1alpha1.SandboxStatus{},
 			},
-			wantErr: true,
+			wantErr:  true,
 			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {},
 		},
 		{
@@ -2080,7 +2105,12 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 				tt.args.Box.CreationTimestamp = afterCutoffTime
 			}
 
-			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
+			cargs := SandboxControlArgs{
+				Client:      client,
+				Recorder:    record.NewFakeRecorder(10),
+				RateLimiter: NewRateLimiter(),
+			}
+			control := NewAcsControl(cargs)
 
 			ctx := context.Background()
 			err := control.EnsureSandboxResumed(ctx, tt.args)
@@ -2148,7 +2178,12 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 		}
 
 		client := fake.NewClientBuilder().WithScheme(scheme).Build()
-		control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
+		cargs := SandboxControlArgs{
+			Client:      client,
+			Recorder:    record.NewFakeRecorder(10),
+			RateLimiter: NewRateLimiter(),
+		}
+		control := NewAcsControl(cargs)
 		ctx := context.Background()
 
 		err := control.EnsureSandboxResumed(ctx, args)
@@ -2197,7 +2232,12 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 		}
 
 		client := fake.NewClientBuilder().WithScheme(scheme).Build()
-		control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
+		cargs := SandboxControlArgs{
+			Client:      client,
+			Recorder:    record.NewFakeRecorder(10),
+			RateLimiter: NewRateLimiter(),
+		}
+		control := NewAcsControl(cargs)
 		ctx := context.Background()
 
 		err := control.EnsureSandboxResumed(ctx, args)
@@ -2356,7 +2396,12 @@ func TestAcsControl_EnsureSandboxTerminated(t *testing.T) {
 				tt.setupClient(client)
 			}
 
-			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter())
+			cargs := SandboxControlArgs{
+				Client:      client,
+				Recorder:    record.NewFakeRecorder(10),
+				RateLimiter: NewRateLimiter(),
+			}
+			control := NewAcsControl(cargs)
 
 			ctx := context.Background()
 			err = control.EnsureSandboxTerminated(ctx, tt.args)
@@ -2389,11 +2434,11 @@ func TestAcsControl_EnsureSandboxTerminated_ErrorPaths(t *testing.T) {
 	_ = agentsv1alpha1.AddToScheme(scheme)
 
 	tests := []struct {
-		name      string
-		args      EnsureFuncArgs
-		buildFn   func() client.Client
-		wantErr   bool
-		errMsg    string
+		name    string
+		args    EnsureFuncArgs
+		buildFn func() client.Client
+		wantErr bool
+		errMsg  string
 	}{
 		{
 			name: "paused sandbox patch annotation fails",
@@ -2541,7 +2586,12 @@ func TestAcsControl_EnsureSandboxTerminated_ErrorPaths(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := tt.buildFn()
-			control := NewAcsControl(c, record.NewFakeRecorder(10), NewRateLimiter())
+			cargs := SandboxControlArgs{
+				Client:      c,
+				Recorder:    record.NewFakeRecorder(10),
+				RateLimiter: NewRateLimiter(),
+			}
+			control := NewAcsControl(cargs)
 
 			ctx := context.Background()
 			err := control.EnsureSandboxTerminated(ctx, tt.args)
@@ -2565,7 +2615,6 @@ func TestAcsControl_createPod(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = agentsv1alpha1.AddToScheme(scheme)
-
 
 	tests := []struct {
 		name        string
@@ -2809,7 +2858,12 @@ func TestAcsControl_createPod(t *testing.T) {
 				tt.setupClient(ctx, client)
 			}
 
-			control := NewAcsControl(client, record.NewFakeRecorder(10), NewRateLimiter()).(*acsControl)
+			cargs := SandboxControlArgs{
+				Client:      client,
+				Recorder:    record.NewFakeRecorder(10),
+				RateLimiter: NewRateLimiter(),
+			}
+			control := NewAcsControl(cargs).(*acsControl)
 
 			pod, err := control.createPod(ctx, tt.box, tt.status)
 
@@ -2931,7 +2985,12 @@ func TestAcsControl_deletePodAndReserveInstance(t *testing.T) {
 			if tt.setupClient != nil {
 				tt.setupClient(c)
 			}
-			control := NewAcsControl(c, record.NewFakeRecorder(10), NewRateLimiter()).(*acsControl)
+			cargs := SandboxControlArgs{
+				Client:      c,
+				Recorder:    record.NewFakeRecorder(10),
+				RateLimiter: NewRateLimiter(),
+			}
+			control := NewAcsControl(cargs).(*acsControl)
 			err := control.deletePodAndReserveInstance(context.Background(), tt.pod)
 			if tt.wantErr && err == nil {
 				t.Error("Expected error but got none")
@@ -3085,7 +3144,12 @@ func TestAcsControl_deletePodAndReserveInstance_ErrorPaths(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := tt.buildFn()
-			control := NewAcsControl(c, record.NewFakeRecorder(10), NewRateLimiter()).(*acsControl)
+			cargs := SandboxControlArgs{
+				Client:      c,
+				Recorder:    record.NewFakeRecorder(10),
+				RateLimiter: NewRateLimiter(),
+			}
+			control := NewAcsControl(cargs).(*acsControl)
 			err := control.deletePodAndReserveInstance(context.Background(), tt.pod)
 			if tt.wantErr {
 				if err == nil {
