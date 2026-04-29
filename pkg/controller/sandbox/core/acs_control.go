@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openkruise/agents/pkg/agent-runtime/storages"
 	"github.com/openkruise/agents/pkg/features"
 	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	"github.com/openkruise/agents/pkg/utils/sidecarutils"
@@ -46,7 +47,8 @@ type acsControl struct {
 	inplaceUpdateControl *inplaceupdate.InPlaceUpdateControl
 	rateLimiter          *RateLimiter
 	// common control
-	cControl SandboxControl
+	cControl    SandboxControl
+	initializer SandboxInitializer
 }
 
 func NewAcsControl(args SandboxControlArgs) SandboxControl {
@@ -54,6 +56,11 @@ func NewAcsControl(args SandboxControlArgs) SandboxControl {
 		Client:      args.Client,
 		recorder:    args.Recorder,
 		rateLimiter: args.RateLimiter,
+		initializer: &defaultSandboxInitializer{
+			sandboxClient:   args.SandboxClient,
+			cache:           args.Cache,
+			storageRegistry: storages.NewStorageProvider(),
+		},
 	}
 	control.inplaceUpdateControl = inplaceupdate.NewInPlaceUpdateControl(control.Client, AcsGeneratePatchBodyFunc)
 	cControl := NewCommonControl(args)
@@ -311,6 +318,13 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 		// only pod ready, sandbox transfer to running phase
 		newStatus.Phase = agentsv1alpha1.SandboxRunning
 		syncSandboxStatusFromPod(pod, newStatus)
+		// Perform post-resume initialization: re-init runtime and re-mount dynamic CSI volumes.
+		// After a pause/resume cycle the pod is restored, so runtime and CSI mounts need
+		// to be re-established before marking the sandbox as Ready.
+		if err := r.initializer.Initialize(ctx, box, newStatus); err != nil {
+			klog.ErrorS(err, "Failed to perform post-resume initialization", "sandbox", klog.KObj(box))
+			return err
+		}
 		//同步 ACS 相关配置
 		syncAcsInfoFromPod(pod, newStatus)
 	}
