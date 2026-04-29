@@ -46,16 +46,17 @@ type acsControl struct {
 	recorder             record.EventRecorder
 	inplaceUpdateControl *inplaceupdate.InPlaceUpdateControl
 	rateLimiter          *RateLimiter
-	// common control
-	cControl    SandboxControl
-	initializer SandboxInitializer
+	lifecycleHookFunc    LifecycleHookFunc
+	initializer          SandboxInitializer
 }
 
 func NewAcsControl(args SandboxControlArgs) SandboxControl {
 	control := &acsControl{
-		Client:      args.Client,
-		recorder:    args.Recorder,
-		rateLimiter: args.RateLimiter,
+		Client:               args.Client,
+		recorder:             args.Recorder,
+		rateLimiter:          args.RateLimiter,
+		inplaceUpdateControl: inplaceupdate.NewInPlaceUpdateControl(args.Client, AcsGeneratePatchBodyFunc),
+		lifecycleHookFunc:    ExecuteLifecycleHook,
 		initializer: &defaultSandboxInitializer{
 			sandboxClient:   args.SandboxClient,
 			cache:           args.Cache,
@@ -63,8 +64,6 @@ func NewAcsControl(args SandboxControlArgs) SandboxControl {
 		},
 	}
 	control.inplaceUpdateControl = inplaceupdate.NewInPlaceUpdateControl(control.Client, AcsGeneratePatchBodyFunc)
-	cControl := NewCommonControl(args)
-	control.cControl = cControl
 	return control
 }
 
@@ -332,7 +331,114 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 }
 
 func (r *acsControl) EnsureSandboxUpgraded(ctx context.Context, args EnsureFuncArgs) (retErr error) {
-	return r.cControl.EnsureSandboxUpgraded(ctx, args)
+	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
+
+	// Set Ready=False during upgrade
+	utils.SetSandboxCondition(newStatus, metav1.Condition{
+		Type:               string(agentsv1alpha1.SandboxConditionReady),
+		Status:             metav1.ConditionFalse,
+		Reason:             agentsv1alpha1.SandboxReadyReasonUpgrading,
+		Message:            "sandbox is upgrading",
+		LastTransitionTime: metav1.Now(),
+	})
+	upgradeCond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionUpgrading))
+	// Phase 1: First entry - execute preUpgrade and initialize
+	if upgradeCond == nil {
+		upgradeCond = &metav1.Condition{
+			Type:               string(agentsv1alpha1.SandboxConditionUpgrading),
+			Status:             metav1.ConditionFalse,
+			Reason:             agentsv1alpha1.SandboxUpgradingReasonPreUpgrade,
+			LastTransitionTime: metav1.Now(),
+		}
+		utils.SetSandboxCondition(newStatus, *upgradeCond)
+	}
+
+	switch upgradeCond.Reason {
+	case agentsv1alpha1.SandboxUpgradingReasonPreUpgrade, agentsv1alpha1.SandboxUpgradingReasonPreUpgradeFailed:
+		// Execute preUpgrade if configured
+		if hasUpgradeAction(box, true) {
+			var action *agentsv1alpha1.UpgradeAction
+			if box.Spec.Lifecycle != nil {
+				action = box.Spec.Lifecycle.PreUpgrade
+			}
+			result := r.executeUpgradeAction(ctx, pod, box, action)
+			klog.InfoS("preUpgrade result", "sandbox", klog.KObj(box), "succeeded", result.Succeeded, "message", result.Message)
+			if !result.Succeeded {
+				// Record preUpgrade action failed
+				upgradeCond.Message = result.Message
+				upgradeCond.Reason = agentsv1alpha1.SandboxUpgradingReasonPreUpgradeFailed
+				utils.SetSandboxCondition(newStatus, *upgradeCond)
+				return nil
+			}
+		}
+
+		// transfer to UpgradePod
+		klog.InfoS("preUpgrade completed, transitioning to UpgradePod", "sandbox", klog.KObj(box))
+		upgradeCond.Reason = agentsv1alpha1.SandboxUpgradingReasonUpgradePod
+		upgradeCond.Message = ""
+		utils.SetSandboxCondition(newStatus, *upgradeCond)
+		fallthrough
+	case agentsv1alpha1.SandboxUpgradingReasonUpgradePod, agentsv1alpha1.SandboxUpgradingReasonUpgradePodFailed:
+		done, err := r.performRecreateUpgrade(ctx, args)
+		if err != nil {
+			klog.ErrorS(err, "UpgradePod step failed", "sandbox", klog.KObj(box))
+			return err
+		} else if !done {
+			klog.InfoS("UpgradePod step in progress", "sandbox", klog.KObj(box))
+			return nil // upgrade in progress
+		}
+
+		klog.InfoS("UpgradePod step completed, transitioning to PostUpgrade", "sandbox", klog.KObj(box))
+
+		// Re-fetch the Pod after recreate upgrade, since the old pod object is stale (deleted and replaced).
+		var freshPod corev1.Pod
+		if err := r.Get(ctx, types.NamespacedName{Namespace: box.Namespace, Name: box.Name}, &freshPod); err != nil {
+			klog.ErrorS(err, "Failed to re-fetch pod after recreate upgrade", "sandbox", klog.KObj(box))
+			return err
+		}
+		pod = &freshPod
+
+		// UpgradePod step completed
+		upgradeCond.Reason = agentsv1alpha1.SandboxUpgradingReasonPostUpgrade
+		upgradeCond.Message = ""
+		utils.SetSandboxCondition(newStatus, *upgradeCond)
+		fallthrough
+	case agentsv1alpha1.SandboxUpgradingReasonPostUpgrade, agentsv1alpha1.SandboxUpgradingReasonPostUpgradeFailed:
+		// Execute postUpgrade if configured
+		if hasUpgradeAction(box, false) {
+			var action *agentsv1alpha1.UpgradeAction
+			if box.Spec.Lifecycle != nil {
+				action = box.Spec.Lifecycle.PostUpgrade
+			}
+			result := r.executeUpgradeAction(ctx, pod, box, action)
+			klog.InfoS("postUpgrade result", "sandbox", klog.KObj(box), "succeeded", result.Succeeded, "message", result.Message)
+			if !result.Succeeded {
+				// Record postUpgrade action failed
+				upgradeCond.Message = result.Message
+				upgradeCond.Reason = agentsv1alpha1.SandboxUpgradingReasonPostUpgradeFailed
+				utils.SetSandboxCondition(newStatus, *upgradeCond)
+				return nil
+			}
+		}
+
+		klog.InfoS("postUpgrade completed, transitioning to Succeeded", "sandbox", klog.KObj(box))
+		upgradeCond.Reason = agentsv1alpha1.SandboxUpgradingReasonSucceeded
+		upgradeCond.Status = metav1.ConditionTrue
+		upgradeCond.Message = ""
+		upgradeCond.LastTransitionTime = metav1.Now()
+		utils.SetSandboxCondition(newStatus, *upgradeCond)
+
+		newStatus.Phase = agentsv1alpha1.SandboxRunning
+		utils.SetSandboxCondition(newStatus, metav1.Condition{
+			Type:               string(agentsv1alpha1.SandboxConditionReady),
+			Status:             metav1.ConditionTrue,
+			Reason:             agentsv1alpha1.SandboxReadyReasonPodReady,
+			Message:            "",
+			LastTransitionTime: metav1.Now(),
+		})
+	}
+
+	return nil
 }
 
 func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFuncArgs) error {
@@ -522,4 +628,110 @@ func isPodReleasedAfterPaused(pod *corev1.Pod, cond *corev1.PodCondition) bool {
 	}
 	return cond.Reason == utils.PodConditionReasonPauseReleased ||
 		(pod.Status.Phase == corev1.PodFailed && cond.Reason == "")
+}
+
+// executeUpgradeAction executes an upgrade action and returns the result.
+// If action is nil (not configured), it returns success directly.
+// If pod is nil and action is configured, it returns failure.
+func (r *acsControl) executeUpgradeAction(ctx context.Context, pod *corev1.Pod, box *agentsv1alpha1.Sandbox, action *agentsv1alpha1.UpgradeAction) upgradeActionResult {
+	if action == nil {
+		return upgradeActionResult{Succeeded: true, Message: "no hook configured, skipped"}
+	}
+	if pod == nil {
+		return upgradeActionResult{Succeeded: false, Message: "pod not found, cannot execute hook"}
+	}
+
+	exitCode, stdout, stderr, err := r.lifecycleHookFunc(ctx, box, action)
+	if err != nil {
+		return upgradeActionResult{Succeeded: false, Message: fmt.Sprintf("hook execution error: %v", err)}
+	}
+	if exitCode != 0 {
+		return upgradeActionResult{Succeeded: false, Message: fmt.Sprintf("hook failed with exit code %d, stdout: %s, stderr: %s", exitCode, stdout, stderr)}
+	}
+	return upgradeActionResult{Succeeded: true, Message: fmt.Sprintf("hook succeeded, stdout: %s", stdout)}
+}
+
+// performRecreateUpgrade handles the Recreate upgrade step (delete old pod + create new pod).
+func (r *acsControl) performRecreateUpgrade(ctx context.Context, args EnsureFuncArgs) (bool, error) {
+	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
+
+	// Step 1: Delete old Pod (has old template hash)
+	if pod != nil && pod.Labels[agentsv1alpha1.PodLabelTemplateHash] != newStatus.UpdateRevision {
+		if !pod.DeletionTimestamp.IsZero() {
+			klog.InfoS("Waiting for pod deletion to complete", "sandbox", klog.KObj(box))
+			return false, nil
+		}
+		// Delete pod
+		ScaleExpectation.ExpectScale(GetControllerKey(box), expectations.Delete, box.Name)
+		if err := r.Delete(ctx, pod); err != nil {
+			ScaleExpectation.ObserveScale(GetControllerKey(box), expectations.Delete, box.Name)
+			if !errors.IsNotFound(err) {
+				klog.ErrorS(err, "Failed to delete pod for upgrade", "sandbox", klog.KObj(box))
+				return false, err
+			}
+		}
+		klog.InfoS("Deleted old pod for upgrade", "sandbox", klog.KObj(box))
+		return false, nil
+	}
+
+	// Step 2: Create new Pod (old pod deleted)
+	if pod == nil {
+		klog.InfoS("Creating new pod for upgrade", "sandbox", klog.KObj(box))
+		newPod, err := r.createPod(ctx, box, newStatus)
+		if err != nil {
+			klog.ErrorS(err, "Failed to create new pod for upgrade", "sandbox", klog.KObj(box))
+			return false, err
+		}
+		if newPod != nil {
+			klog.InfoS("New pod created for upgrade", "sandbox", klog.KObj(box), "pod", klog.KObj(newPod))
+		}
+		return false, nil
+	}
+
+	if pod.Status.PodIP != "" && pod.Spec.NodeName != "" {
+		newStatus.NodeName = pod.Spec.NodeName
+		newStatus.SandboxIp = pod.Status.PodIP
+		newStatus.PodInfo = agentsv1alpha1.PodInfo{
+			PodIP:    pod.Status.PodIP,
+			NodeName: pod.Spec.NodeName,
+			PodUID:   pod.UID,
+		}
+	}
+
+	// Step 3: Wait for new Pod to be running and ready
+	pCond := utils.GetPodCondition(&pod.Status, corev1.PodReady)
+	cond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionUpgrading))
+	if pCond == nil || pCond.Status != corev1.ConditionTrue {
+		klog.InfoS("Waiting for new pod to be ready", "sandbox", klog.KObj(box))
+		for _, cStatus := range pod.Status.ContainerStatuses {
+			if cStatus.State.Waiting != nil {
+				reason := cStatus.State.Waiting.Reason
+				// PodInitializing and ContainerCreating are normal transient states during startup, skip them
+				if reason == WaitingReasonPodInitializing || reason == WaitingReasonContainerCreating {
+					continue
+				}
+				// Other waiting reasons indicate container startup failure
+				klog.InfoS("container waiting with abnormal reason", "sandbox", klog.KObj(box),
+					"container", cStatus.Name, "reason", reason, "message", cStatus.State.Waiting.Message)
+				cond.Reason = agentsv1alpha1.SandboxUpgradingReasonUpgradePodFailed
+				cond.Message = fmt.Sprintf("container %s: %s - %s", cStatus.Name, reason, cStatus.State.Waiting.Message)
+				utils.SetSandboxCondition(newStatus, *cond)
+			} else if cStatus.State.Terminated != nil {
+				klog.InfoS("container terminated unexpectedly", "sandbox", klog.KObj(box),
+					"container", cStatus.Name, "reason", cStatus.State.Terminated.Reason,
+					"exitCode", cStatus.State.Terminated.ExitCode, "message", cStatus.State.Terminated.Message)
+				cond.Reason = agentsv1alpha1.SandboxUpgradingReasonUpgradePodFailed
+				cond.Message = fmt.Sprintf("container %s: terminated with exit code %d - %s",
+					cStatus.Name, cStatus.State.Terminated.ExitCode, cStatus.State.Terminated.Reason)
+				utils.SetSandboxCondition(newStatus, *cond)
+			}
+		}
+		return false, nil
+	}
+
+	if err := r.initializer.Initialize(ctx, box, newStatus); err != nil {
+		klog.ErrorS(err, "Failed to perform re-init, re-mount initialization", "sandbox", klog.KObj(box))
+		return false, err
+	}
+	return true, nil
 }
