@@ -55,7 +55,10 @@ func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, clien
 		pod.Spec.AutomountServiceAccountToken = pointer.Bool(false)
 	}
 	pod.Annotations[utils.PodAnnotationCreatedBy] = utils.CreatedBySandbox
-	pod.Annotations[utils.PodAnnotationEnablePaused] = utils.True
+	// 允许用户显示配置 false，进而关闭 休眠/唤醒 能力
+	if _, ok := pod.Annotations[utils.PodAnnotationEnablePaused]; !ok {
+		pod.Annotations[utils.PodAnnotationEnablePaused] = utils.True
+	}
 	pod.Annotations[utils.PodAnnotationEnableAutoCreateSandbox] = utils.True
 	if len(box.Spec.PersistentContents) > 0 {
 		contents := strings.Join(box.Spec.PersistentContents, ",")
