@@ -326,6 +326,14 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 		}
 		//同步 ACS 相关配置
 		syncAcsInfoFromPod(pod, newStatus)
+		// 设置 SandboxResumed Status=True
+		rCond := metav1.Condition{
+			Type:               string(agentsv1alpha1.SandboxConditionResumed),
+			Status:             metav1.ConditionTrue,
+			Reason:             agentsv1alpha1.SandboxResumeReasonResumePod,
+			LastTransitionTime: metav1.Now(),
+		}
+		utils.SetSandboxCondition(newStatus, rCond)
 	}
 	return nil
 }
