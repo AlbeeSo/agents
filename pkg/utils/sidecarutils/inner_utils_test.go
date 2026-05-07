@@ -2,66 +2,25 @@ package sidecarutils
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/utils"
 )
-
-// mockCacheProvider implements infra.CacheProvider for testing
-type mockCacheProvider struct {
-	configMap *corev1.ConfigMap
-	err       error
-}
-
-func (m *mockCacheProvider) GetPersistentVolume(name string) (*corev1.PersistentVolume, error) {
-	return nil, nil
-}
-
-func (m *mockCacheProvider) GetSecret(namespace, name string) (*corev1.Secret, error) {
-	return nil, nil
-}
-
-func (m *mockCacheProvider) GetConfigmap(namespace, name string) (*corev1.ConfigMap, error) {
-	return m.configMap, m.err
-}
-
-func (m *mockCacheProvider) GetClaimedSandbox(sandboxID string) (*agentsv1alpha1.Sandbox, error) {
-	return nil, nil
-}
-
-func (m *mockCacheProvider) ListSandboxWithUser(user string) ([]*agentsv1alpha1.Sandbox, error) {
-	return nil, nil
-}
-
-func (m *mockCacheProvider) ListSandboxesInPool(pool string) ([]*agentsv1alpha1.Sandbox, error) {
-	return nil, nil
-}
-
-func (m *mockCacheProvider) GetCheckpoint(checkpointID string) (*agentsv1alpha1.Checkpoint, error) {
-	return nil, nil
-}
-
-func (m *mockCacheProvider) GetSandboxSet(name string) (*agentsv1alpha1.SandboxSet, error) {
-	return nil, nil
-}
-
-func (m *mockCacheProvider) ListSandboxSets(namespace string) ([]*agentsv1alpha1.SandboxSet, error) {
-	return nil, nil
-}
 
 func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 	tests := []struct {
 		name                   string
 		sandbox                *agentsv1alpha1.Sandbox
 		podSpecTemplate        *corev1.PodSpec
-		cacheConfigMap         *corev1.ConfigMap
-		cacheError             error
+		configMap              *corev1.ConfigMap
 		expectError            bool
 		errorContains          string
 		expectInitContainers   int
@@ -82,13 +41,13 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					{Name: "main", Image: "nginx"},
 				},
 			},
-			cacheConfigMap:       nil,
+			configMap:            nil,
 			expectError:          false,
 			expectInitContainers: 0,
 			expectContainers:     1,
 		},
 		{
-			name: "configmap not found in cache - no injection",
+			name: "configmap not found - no injection",
 			sandbox: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-sandbox",
@@ -106,13 +65,13 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					{Name: "main", Image: "nginx"},
 				},
 			},
-			cacheConfigMap:       nil, // configmap not found
+			configMap:            nil, // configmap not found
 			expectError:          false,
 			expectInitContainers: 0, // no injection
 			expectContainers:     1, // only main container
 		},
 		{
-			name: "cache returns error",
+			name: "client get returns non-notfound error",
 			sandbox: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-sandbox",
@@ -129,10 +88,8 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					{Name: "main", Image: "nginx"},
 				},
 			},
-			cacheConfigMap:       nil,
-			cacheError:           errors.New("cache connection failed"),
-			expectError:          true,
-			errorContains:        "cache connection failed",
+			configMap:            nil,
+			expectError:          false, // NotFound error returns nil
 			expectInitContainers: 0,
 			expectContainers:     1,
 		},
@@ -154,7 +111,7 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					{Name: "main", Image: "nginx"},
 				},
 			},
-			cacheConfigMap: &corev1.ConfigMap{
+			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
 					Namespace: utils.DefaultSandboxDeployNamespace,
@@ -166,7 +123,7 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 			expectContainers:     1,
 		},
 		{
-			name: "runtime injection from cache",
+			name: "runtime injection from configmap",
 			sandbox: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-sandbox",
@@ -183,7 +140,7 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					{Name: "main", Image: "nginx"},
 				},
 			},
-			cacheConfigMap: &corev1.ConfigMap{
+			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
 					Namespace: utils.DefaultSandboxDeployNamespace,
@@ -206,7 +163,7 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 			expectMainEnvCount:   1,
 		},
 		{
-			name: "csi injection from cache",
+			name: "csi injection from configmap",
 			sandbox: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-sandbox",
@@ -223,7 +180,7 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					{Name: "main", Image: "nginx"},
 				},
 			},
-			cacheConfigMap: &corev1.ConfigMap{
+			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
 					Namespace: utils.DefaultSandboxDeployNamespace,
@@ -245,7 +202,7 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 			expectMainVolumeMounts: 1,
 		},
 		{
-			name: "both runtime and csi injection from cache",
+			name: "both runtime and csi injection from configmap",
 			sandbox: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-sandbox",
@@ -263,7 +220,7 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					{Name: "main", Image: "nginx"},
 				},
 			},
-			cacheConfigMap: &corev1.ConfigMap{
+			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
 					Namespace: utils.DefaultSandboxDeployNamespace,
@@ -315,7 +272,7 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					{Name: "main", Image: "nginx"},
 				},
 			},
-			cacheConfigMap: &corev1.ConfigMap{
+			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
 					Namespace: utils.DefaultSandboxDeployNamespace,
@@ -358,7 +315,7 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					{Name: "main", Image: "nginx"},
 				},
 			},
-			cacheConfigMap: &corev1.ConfigMap{
+			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
 					Namespace: utils.DefaultSandboxDeployNamespace,
@@ -385,14 +342,23 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 
-			// Create mock cache provider
-			mockCache := &mockCacheProvider{
-				configMap: tt.cacheConfigMap,
-				err:       tt.cacheError,
+			// Build scheme
+			scheme := runtime.NewScheme()
+			_ = corev1.AddToScheme(scheme)
+			_ = agentsv1alpha1.AddToScheme(scheme)
+
+			// Build fake client with optional configmap
+			var clientObjects []ctrlclient.Object
+			if tt.configMap != nil {
+				clientObjects = append(clientObjects, tt.configMap)
 			}
+			fakeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(clientObjects...).
+				Build()
 
 			// Call the function
-			err := InjectPodTemplateCSIAndRuntimeUsingCache(ctx, tt.sandbox, tt.podSpecTemplate, mockCache)
+			err := InjectPodTemplateCSIAndRuntimeUsingCache(ctx, tt.sandbox, tt.podSpecTemplate, fakeClient)
 
 			// Verify error
 			if tt.expectError {

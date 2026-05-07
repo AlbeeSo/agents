@@ -10,11 +10,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/controller/sandbox/core"
-	"github.com/openkruise/agents/pkg/sandbox-manager/clients"
-	"github.com/openkruise/agents/pkg/sandbox-manager/infra"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/sidecarutils"
 )
@@ -31,7 +30,7 @@ func init() {
 }
 
 // createPodInsteadOfSandbox is copied from acsControl of Sandbox Controller
-func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, client *clients.ClientSet, cache infra.CacheProvider) (*v1alpha1.Sandbox, error) {
+func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, client client.Client) (*v1alpha1.Sandbox, error) {
 	logger := klog.FromContext(ctx)
 	logger.Info("will create pod instead of sandbox")
 	pod := &corev1.Pod{
@@ -83,18 +82,17 @@ func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, clien
 	// inner code using the controller to inject csi containers
 	// fetch the configmap and parse the configuration based on the controller runtime
 	podTemplate := &pod.Spec
-	injectErr := sidecarutils.InjectPodTemplateCSIAndRuntimeUsingCache(ctx, box, podTemplate, cache)
+	injectErr := sidecarutils.InjectPodTemplateCSIAndRuntimeUsingCache(ctx, box, podTemplate, client)
 	if injectErr != nil {
 		logger.Error(injectErr, "failed to inject pod template with csi sidecar or runtime sidecar")
 		return nil, injectErr
 	}
 
-	created, err := client.K8sClient.CoreV1().Pods(pod.Namespace).Create(ctx, pod, metav1.CreateOptions{})
-	if err != nil {
+	if err := client.Create(ctx, pod); err != nil {
 		logger.Error(err, "create pod failed")
 		return nil, err
 	}
-	logger.Info("create pod success", "pod", klog.KObj(created))
-	box.Name = created.Name
+	logger.Info("create pod success", "pod", klog.KObj(pod))
+	box.Name = pod.Name
 	return box, nil
 }

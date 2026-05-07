@@ -30,27 +30,29 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/spf13/pflag"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog/v2"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/agent-runtime/storages"
-	"github.com/openkruise/agents/pkg/sandbox-manager/clients"
 	"github.com/openkruise/agents/pkg/sandbox-manager/config"
 	"github.com/openkruise/agents/pkg/sandbox-manager/consts"
-	"github.com/openkruise/agents/pkg/sandbox-manager/infra"
 	"github.com/openkruise/agents/pkg/sandbox-manager/infra/sandboxcr"
 	"github.com/openkruise/agents/pkg/servers/e2b/models"
 	"github.com/openkruise/agents/pkg/utils"
@@ -70,10 +72,6 @@ const (
 	// defaultKubeClientBurst is the default burst for the Kubernetes API client.
 	defaultKubeClientBurst = 100
 )
-
-// errUnsupported is returned by apiServerCacheProvider methods that are not needed
-// for recovery operations. This avoids allocating a new error on every call.
-var errUnsupported = errors.New("not supported in recovery CLI")
 
 // cliOptions holds all command-line flag values parsed from the dedicated FlagSet.
 type cliOptions struct {
@@ -149,7 +147,8 @@ func main() {
 		klog.InfoS("Using kubeconfig from flag", "path", opts.kubeconfig)
 	}
 
-	clientSet, err := clients.NewClientSetWithOptions(float32(opts.kubeClientQPS), opts.kubeClientBurst)
+	// Initialize controller-runtime client
+	client, err := initKubeClient(float32(opts.kubeClientQPS), opts.kubeClientBurst)
 	if err != nil {
 		klog.Fatalf("Failed to initialize Kubernetes client: %v", err)
 	}
@@ -157,8 +156,11 @@ func main() {
 	ctx := context.Background()
 
 	// ---- Step 1: Fetch the target Sandbox object ----
-	sbx, err := clientSet.ApiV1alpha1().Sandboxes(opts.sandboxNamespace).Get(ctx, opts.sandboxName, metav1.GetOptions{})
-	if err != nil {
+	sbx := &agentsv1alpha1.Sandbox{}
+	if err := client.Get(ctx, ctrlclient.ObjectKey{
+		Namespace: opts.sandboxNamespace,
+		Name:      opts.sandboxName,
+	}, sbx); err != nil {
 		klog.Fatalf("Failed to get Sandbox %s/%s: %v", opts.sandboxNamespace, opts.sandboxName, err)
 	}
 	klog.InfoS("Sandbox loaded",
@@ -180,7 +182,7 @@ func main() {
 	}
 
 	// ---- Step 3: Execute recovery operations ----
-	if err := executeRecovery(ctx, clientSet, sbx, plan, opts); err != nil {
+	if err := executeRecovery(ctx, client, sbx, plan, opts); err != nil {
 		klog.Fatalf("Recovery failed: %v", err)
 	}
 
@@ -330,7 +332,7 @@ func printRecoveryPlan(plan *recoveryPlan, skipInitRuntime, skipCSIMount bool) {
 //  2. Re-mount CSI volumes concurrently via connectrpc calls to the sandbox
 //
 // Each step respects the corresponding skip flag in cliOptions.
-func executeRecovery(ctx context.Context, clientSet *clients.ClientSet,
+func executeRecovery(ctx context.Context, kubeClient ctrlclient.Client,
 	sbx *agentsv1alpha1.Sandbox, plan *recoveryPlan, opts *cliOptions) error {
 
 	if plan.RuntimeURL == "" {
@@ -349,7 +351,7 @@ func executeRecovery(ctx context.Context, clientSet *clients.ClientSet,
 	// ---- CSI mount ----
 	if !opts.skipCSIMount && len(plan.CSIMountConfigs) > 0 {
 		klog.InfoS("Starting CSI mount recovery", "volumeCount", len(plan.CSIMountConfigs))
-		if err := doCSIMountRecovery(ctx, clientSet, sbx, plan.CSIMountConfigs); err != nil {
+		if err := doCSIMountRecovery(ctx, kubeClient, sbx, plan.CSIMountConfigs); err != nil {
 			return fmt.Errorf("CSI mount recovery failed: %w", err)
 		}
 		klog.Info("CSI mount recovery completed")
@@ -409,17 +411,16 @@ func doInitRuntime(ctx context.Context, runtimeURL string, opts config.InitRunti
 // doCSIMountRecovery re-mounts all CSI volumes concurrently. Each volume is processed
 // in its own goroutine. Errors are collected via a buffered channel; the first error
 // encountered is returned to the caller.
-func doCSIMountRecovery(ctx context.Context, clientSet *clients.ClientSet,
+func doCSIMountRecovery(ctx context.Context, kubeClient ctrlclient.Client,
 	sbx *agentsv1alpha1.Sandbox, mountConfigs []agentsv1alpha1.CSIMountConfig) error {
 
 	// NOTE: The systemNamespace for CSIMountHandler must be the fixed system namespace
 	// (sandbox-system) where CSI secrets reside, NOT the sandbox's own namespace.
 	// PV's NodePublishSecretRef.Namespace is always sandbox-system regardless of
 	// which namespace the Sandbox CR is deployed in.
-	cacheProvider := newAPIServerCacheProvider(clientSet, utils.DefaultSandboxDeployNamespace)
 	storageRegistry := storages.NewStorageProvider()
-	csiHandler := csimountutils.NewCSIMountHandler(clientSet, cacheProvider, storageRegistry, utils.DefaultSandboxDeployNamespace)
-	sandboxWrapper := sandboxcr.AsSandbox(sbx, nil, clientSet)
+	csiHandler := csimountutils.NewCSIMountHandler(kubeClient, kubeClient, storageRegistry, utils.DefaultSandboxDeployNamespace)
+	sandboxWrapper := sandboxcr.AsSandbox(sbx, nil)
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, len(mountConfigs))
@@ -459,63 +460,80 @@ func doCSIMountRecovery(ctx context.Context, clientSet *clients.ClientSet,
 }
 
 // ---------------------------------------------------------------------------
-// API server cache provider (minimal CacheProvider for CSI mount handler)
+// Kubernetes client initialization
 // ---------------------------------------------------------------------------
 
-// apiServerCacheProvider implements infra.CacheProvider by directly querying the
-// Kubernetes API server. Unlike the full informer-based cache used by sandbox-manager,
-// this implementation is lightweight and stateless — suitable for a short-lived CLI tool
-// that only needs PersistentVolume, Secret, and ConfigMap lookups for CSI mount recovery.
-type apiServerCacheProvider struct {
-	client    *clients.ClientSet
-	namespace string
+// initKubeClient creates a controller-runtime client using the provided QPS and burst settings.
+// It supports in-cluster config, KUBECONFIG environment variable, and --kubeconfig flag.
+func initKubeClient(qps float32, burst int) (ctrlclient.Client, error) {
+	restConfig, err := buildRestConfig(qps, burst)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build REST config: %w", err)
+	}
+
+	// Setup scheme
+	scheme := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(agentsv1alpha1.AddToScheme(scheme))
+
+	// Create controller-runtime client
+	kubeClient, err := ctrlclient.New(restConfig, ctrlclient.Options{Scheme: scheme})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create controller-runtime client: %w", err)
+	}
+
+	klog.InfoS("Kubernetes client initialized", "qps", qps, "burst", burst)
+	return kubeClient, nil
 }
 
-// Compile-time interface compliance check.
-var _ infra.CacheProvider = (*apiServerCacheProvider)(nil)
+// buildRestConfig creates a REST config with the following priority:
+//  1. In-cluster config (if running inside a Pod)
+//  2. KUBECONFIG environment variable
+//  3. Default kubeconfig path (~/.kube/config)
+func buildRestConfig(qps float32, burst int) (*rest.Config, error) {
+	config, err := rest.InClusterConfig()
+	if err != nil {
+		// Fall back to kubeconfig file if not running in cluster
+		var kubeconfig string
 
-func newAPIServerCacheProvider(client *clients.ClientSet, namespace string) *apiServerCacheProvider {
-	return &apiServerCacheProvider{client: client, namespace: namespace}
-}
+		// Check if kubeconfig is set in environment variable
+		if kubeconfigEnv := os.Getenv("KUBECONFIG"); kubeconfigEnv != "" {
+			kubeconfig = kubeconfigEnv
+		} else {
+			// Use default kubeconfig path
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				kubeconfig = filepath.Join(home, ".kube", "config")
+			}
+		}
 
-// --- Supported methods (required for CSI mount operations) ---
+		if kubeconfig == "" {
+			return nil, fmt.Errorf("cannot find kubeconfig: not in cluster and no kubeconfig available")
+		}
 
-func (c *apiServerCacheProvider) GetPersistentVolume(name string) (*corev1.PersistentVolume, error) {
-	return c.client.CoreV1().PersistentVolumes().Get(context.Background(), name, metav1.GetOptions{})
-}
+		// Use the current context in kubeconfig
+		config, err = clientcmd.BuildConfigFromFlags("", kubeconfig)
+		if err != nil {
+			return nil, fmt.Errorf("failed to build config from kubeconfig %s: %w", kubeconfig, err)
+		}
+	}
 
-func (c *apiServerCacheProvider) GetSecret(namespace, name string) (*corev1.Secret, error) {
-	return c.client.CoreV1().Secrets(namespace).Get(context.Background(), name, metav1.GetOptions{})
-}
+	// Configure rate limiter
+	config.QPS = qps
+	config.Burst = burst
 
-func (c *apiServerCacheProvider) GetConfigmap(namespace, name string) (*corev1.ConfigMap, error) {
-	return c.client.CoreV1().ConfigMaps(namespace).Get(context.Background(), name, metav1.GetOptions{})
-}
+	// Override with environment variables if set (for backward compatibility)
+	if qpsStr := os.Getenv("KUBE_CLIENT_QPS"); qpsStr != "" {
+		if qpsEnv, err := strconv.ParseFloat(qpsStr, 32); err == nil {
+			config.QPS = float32(qpsEnv)
+		}
+	}
+	if burstStr := os.Getenv("KUBE_CLIENT_BURST"); burstStr != "" {
+		if burstEnv, err := strconv.Atoi(burstStr); err == nil {
+			config.Burst = burstEnv
+		}
+	}
 
-// --- Unsupported methods (not required for recovery operations) ---
-
-func (c *apiServerCacheProvider) GetClaimedSandbox(_ string) (*agentsv1alpha1.Sandbox, error) {
-	return nil, errUnsupported
-}
-
-func (c *apiServerCacheProvider) ListSandboxWithUser(_ string) ([]*agentsv1alpha1.Sandbox, error) {
-	return nil, errUnsupported
-}
-
-func (c *apiServerCacheProvider) ListSandboxesInPool(_ string) ([]*agentsv1alpha1.Sandbox, error) {
-	return nil, errUnsupported
-}
-
-func (c *apiServerCacheProvider) GetCheckpoint(_ string) (*agentsv1alpha1.Checkpoint, error) {
-	return nil, errUnsupported
-}
-
-func (c *apiServerCacheProvider) GetSandboxSet(_ string) (*agentsv1alpha1.SandboxSet, error) {
-	return nil, errUnsupported
-}
-
-func (c *apiServerCacheProvider) ListSandboxSets(_ string) ([]*agentsv1alpha1.SandboxSet, error) {
-	return nil, errUnsupported
+	return config, nil
 }
 
 // ---------------------------------------------------------------------------

@@ -58,8 +58,8 @@ func NewAcsControl(args SandboxControlArgs) SandboxControl {
 		inplaceUpdateControl: inplaceupdate.NewInPlaceUpdateControl(args.Client, AcsGeneratePatchBodyFunc),
 		lifecycleHookFunc:    ExecuteLifecycleHook,
 		initializer: &defaultSandboxInitializer{
-			sandboxClient:   args.SandboxClient,
-			cache:           args.Cache,
+			client:          args.Client,
+			apiReader:       args.APIReader,
 			storageRegistry: storages.NewStorageProvider(),
 		},
 	}
