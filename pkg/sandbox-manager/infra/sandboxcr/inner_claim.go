@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/openkruise/agents/pkg/utils/timeout"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
@@ -63,7 +64,7 @@ func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, clien
 		contents := strings.Join(box.Spec.PersistentContents, ",")
 		pod.Annotations[utils.PodAnnotationSandboxPersistentContent] = contents
 	}
-	timeoutOpts := getTimeoutFromSandbox(box)
+	timeoutOpts := timeout.GetTimeoutFromSandbox(box)
 	if !timeoutOpts.PauseTime.IsZero() {
 		pod.Annotations[utils.PodAnnotationPauseTime] = strconv.FormatInt(timeoutOpts.PauseTime.UnixNano(), 10)
 	}
