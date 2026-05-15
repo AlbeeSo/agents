@@ -556,7 +556,9 @@ func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agen
 		contents := strings.Join(box.Spec.PersistentContents, ",")
 		pod.Annotations[utils.PodAnnotationSandboxPersistentContent] = contents
 	}
-	if utilfeature.DefaultFeatureGate.Enabled(features.FastResumingGate) {
+	// 2026.3.5 号之前sandbox没有挂载checkpoint盘，因此，不能使用二合一的休眠/唤醒方式。需要默认走深休眠模式，参考如下文档：
+	// https://alidocs.dingtalk.com/i/nodes/YMyQA2dXW7gYo6MzcMdgRA71WzlwrZgb?cid=234740840%3A4867279259&utm_source=im&utm_scene=person_space&iframeQuery=utm_medium%3Dportal_recent%26utm_source%3Dportal&utm_medium=im_card&corpId=dingd8e1123006514592
+	if utilfeature.DefaultFeatureGate.Enabled(features.FastResumingGate) && !box.CreationTimestamp.Time.Before(cutoffTime) {
 		// 统一休眠模式（先浅休眠，后面深休眠）默认需要带上 hibernate 标
 		pod.Annotations[utils.PodAnnotationPauseMode] = utils.PodAnnotationHibernateMode
 	}

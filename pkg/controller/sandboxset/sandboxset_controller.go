@@ -152,7 +152,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	// inner code
-	if sbs.Annotations[utils.SandboxSetAnnotationDisableCreateSandbox] == "true" {
+	if sbs.Annotations[utils.SandboxSetAnnotationDisableCreateSandbox] == utils.True {
 		return ctrl.Result{}, r.updateSandboxSetStatus(ctx, *newStatus, sbs)
 	}
 

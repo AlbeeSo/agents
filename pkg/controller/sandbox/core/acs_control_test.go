@@ -3193,9 +3193,10 @@ func TestGenerateAcsPodFromSandbox(t *testing.T) {
 			name: "basic generation with PausedEnabled annotation",
 			box: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-sandbox",
-					Namespace: "default",
-					UID:       "test-uid",
+					Name:              "test-sandbox",
+					Namespace:         "default",
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Time{Time: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)},
 				},
 				Spec: agentsv1alpha1.SandboxSpec{
 					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
@@ -3363,6 +3364,89 @@ func TestGenerateAcsPodFromSandbox(t *testing.T) {
 			}
 			if tt.validate != nil && pod != nil {
 				tt.validate(t, pod)
+			}
+		})
+	}
+}
+
+func TestGenerateAcsPodFromSandbox_CutoffTimeCondition(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = agentsv1alpha1.AddToScheme(scheme)
+
+	tests := []struct {
+		name             string
+		fastResumingGate bool
+		creationTime     time.Time
+		expectHibernate  bool
+	}{
+		{
+			name:             "FastResumingGate=true, CreationTimestamp after cutoffTime, should set hibernate",
+			fastResumingGate: true,
+			creationTime:     time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC),
+			expectHibernate:  true,
+		},
+		{
+			name:             "FastResumingGate=true, CreationTimestamp before cutoffTime, should NOT set hibernate",
+			fastResumingGate: true,
+			creationTime:     time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
+			expectHibernate:  false,
+		},
+		{
+			name:             "FastResumingGate=false, CreationTimestamp after cutoffTime, should NOT set hibernate",
+			fastResumingGate: false,
+			creationTime:     time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC),
+			expectHibernate:  false,
+		},
+		{
+			name:             "FastResumingGate=false, CreationTimestamp before cutoffTime, should NOT set hibernate",
+			fastResumingGate: false,
+			creationTime:     time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
+			expectHibernate:  false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.fastResumingGate {
+				_ = utilfeature.DefaultMutableFeatureGate.Set("FastResuming=true")
+			} else {
+				_ = utilfeature.DefaultMutableFeatureGate.Set("FastResuming=false")
+			}
+			defer utilfeature.DefaultMutableFeatureGate.Set("FastResuming=false") //nolint:errcheck
+
+			cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+			ctx := context.Background()
+
+			box := &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "test-sandbox-cutoff",
+					Namespace:         "default",
+					UID:               "test-uid-cutoff",
+					CreationTimestamp: metav1.Time{Time: tt.creationTime},
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{Name: "nginx", Image: "nginx:latest"},
+								},
+							},
+						},
+					},
+				},
+			}
+
+			pod, err := GenerateAcsPodFromSandbox(ctx, cli, box, "rev-cutoff")
+			if err != nil {
+				t.Fatalf("GenerateAcsPodFromSandbox() unexpected error: %v", err)
+			}
+
+			gotHibernate := pod.Annotations[utils.PodAnnotationPauseMode] == utils.PodAnnotationHibernateMode
+			if gotHibernate != tt.expectHibernate {
+				t.Errorf("Expected hibernate=%v, got hibernate=%v (PauseMode annotation=%q)",
+					tt.expectHibernate, gotHibernate, pod.Annotations[utils.PodAnnotationPauseMode])
 			}
 		})
 	}
