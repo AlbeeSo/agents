@@ -1578,6 +1578,10 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 								Type:   corev1.PodReady,
 								Status: corev1.ConditionTrue,
 							},
+							{
+								Type:   corev1.PodConditionType(utils.PodConditionContainersResumed),
+								Status: corev1.ConditionTrue,
+							},
 						},
 					},
 				},
@@ -1624,6 +1628,10 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 						Conditions: []corev1.PodCondition{
 							{
 								Type:   corev1.PodReady,
+								Status: corev1.ConditionTrue,
+							},
+							{
+								Type:   corev1.PodConditionType(utils.PodConditionContainersResumed),
 								Status: corev1.ConditionTrue,
 							},
 						},
@@ -1726,6 +1734,10 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 						Conditions: []corev1.PodCondition{
 							{
 								Type:   corev1.PodReady,
+								Status: corev1.ConditionTrue,
+							},
+							{
+								Type:   corev1.PodConditionType(utils.PodConditionContainersResumed),
 								Status: corev1.ConditionTrue,
 							},
 						},
@@ -3864,6 +3876,181 @@ func TestIsPodReleasedAfterPaused(t *testing.T) {
 			result := isPodReleasedAfterPaused(tt.pod, tt.cond)
 			if result != tt.expected {
 				t.Errorf("isPodReleasedAfterPaused() = %v, want %v", result, tt.expected)
+			}
+		})
+	}
+}
+
+// TestEnsureSandboxResumed_WaitingConditions covers the waiting branches in
+// EnsureSandboxResumed's fastResuming path (lines 309-316) where the function
+// returns nil early because pod is not fully ready or not resumed yet.
+func TestEnsureSandboxResumed_WaitingConditions(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = agentsv1alpha1.AddToScheme(scheme)
+
+	_ = utilfeature.DefaultMutableFeatureGate.Set("FastResuming=true")
+	defer utilfeature.DefaultMutableFeatureGate.Set("FastResuming=false") //nolint:errcheck
+
+	afterCutoffTime := metav1.Time{Time: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)}
+
+	tests := []struct {
+		name     string
+		args     EnsureFuncArgs
+		validate func(*testing.T, *agentsv1alpha1.SandboxStatus)
+	}{
+		{
+			name: "pod running but PodReady condition is nil - should return nil and stay Resuming",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "sbx-ready-nil",
+						Namespace: "default",
+					},
+					Status: corev1.PodStatus{
+						Phase:      corev1.PodRunning,
+						Conditions: []corev1.PodCondition{}, // no PodReady condition
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:              "sbx-ready-nil",
+						Namespace:         "default",
+						CreationTimestamp: afterCutoffTime,
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{Phase: agentsv1alpha1.SandboxResuming},
+			},
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase == agentsv1alpha1.SandboxRunning {
+					t.Errorf("Expected phase to stay Resuming, got Running")
+				}
+			},
+		},
+		{
+			name: "pod running but PodReady condition Status=False - should return nil and stay Resuming",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "sbx-ready-false",
+						Namespace: "default",
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning,
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodReady,
+								Status: corev1.ConditionFalse,
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:              "sbx-ready-false",
+						Namespace:         "default",
+						CreationTimestamp: afterCutoffTime,
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{Phase: agentsv1alpha1.SandboxResuming},
+			},
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase == agentsv1alpha1.SandboxRunning {
+					t.Errorf("Expected phase to stay Resuming, got Running")
+				}
+			},
+		},
+		{
+			name: "pod running and PodReady=True but resumedCondition is nil - should return nil and stay Resuming",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "sbx-resumed-nil",
+						Namespace: "default",
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning,
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodReady,
+								Status: corev1.ConditionTrue,
+							},
+							// no ContainersResumed condition
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:              "sbx-resumed-nil",
+						Namespace:         "default",
+						CreationTimestamp: afterCutoffTime,
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{Phase: agentsv1alpha1.SandboxResuming},
+			},
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase == agentsv1alpha1.SandboxRunning {
+					t.Errorf("Expected phase to stay Resuming, got Running")
+				}
+			},
+		},
+		{
+			name: "pod running and PodReady=True but resumedCondition Status=False - should return nil and stay Resuming",
+			args: EnsureFuncArgs{
+				Pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "sbx-resumed-false",
+						Namespace: "default",
+					},
+					Status: corev1.PodStatus{
+						Phase: corev1.PodRunning,
+						Conditions: []corev1.PodCondition{
+							{
+								Type:   corev1.PodReady,
+								Status: corev1.ConditionTrue,
+							},
+							{
+								Type:   corev1.PodConditionType(utils.PodConditionContainersResumed),
+								Status: corev1.ConditionFalse,
+							},
+						},
+					},
+				},
+				Box: &agentsv1alpha1.Sandbox{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:              "sbx-resumed-false",
+						Namespace:         "default",
+						CreationTimestamp: afterCutoffTime,
+					},
+				},
+				NewStatus: &agentsv1alpha1.SandboxStatus{Phase: agentsv1alpha1.SandboxResuming},
+			},
+			validate: func(t *testing.T, status *agentsv1alpha1.SandboxStatus) {
+				if status.Phase == agentsv1alpha1.SandboxRunning {
+					t.Errorf("Expected phase to stay Resuming, got Running")
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+			cargs := SandboxControlArgs{
+				Client:      cli,
+				Recorder:    record.NewFakeRecorder(10),
+				RateLimiter: NewRateLimiter(),
+			}
+			control := NewAcsControl(cargs)
+
+			ctx := context.Background()
+			err := control.EnsureSandboxResumed(ctx, tt.args)
+
+			if err != nil {
+				t.Errorf("Expected no error, got: %v", err)
+			}
+			if tt.validate != nil {
+				tt.validate(t, tt.args.NewStatus)
 			}
 		})
 	}

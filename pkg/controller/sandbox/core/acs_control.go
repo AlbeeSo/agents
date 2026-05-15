@@ -19,7 +19,6 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/utils"
@@ -122,7 +121,6 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 		return r.normalPausing(ctx, args)
 	}
 
-	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 	cond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionPaused))
 	if cond == nil {
 		cond = &metav1.Condition{
@@ -136,7 +134,7 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 
 	// 这种阶段如果 Pod 不存在，是异常情况。
 	if pod == nil && cond.Reason != agentsv1alpha1.SandboxPausedReasonDeletePod {
-		logger.Info("sandbox pod is nil in paused phase, which is abnormal", "condition", utils.DumpJson(cond))
+		klog.InfoS("sandbox pod is nil in paused phase, which is abnormal", "sandbox", klog.KObj(box), "condition", utils.DumpJson(cond))
 		newStatus.Phase = agentsv1alpha1.SandboxFailed
 		newStatus.Message = SandboxPodNotFoundMsg
 		return nil
@@ -159,24 +157,24 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 			body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s","%s":"%s"}}}`,
 				utils.PodAnnotationSandboxPause, utils.True, utils.PodAnnotationPauseMode, utils.PodAnnotationHibernateMode)
 			if err = r.Patch(context.TODO(), clone, client.RawPatch(types.StrategicMergePatchType, []byte(body))); err != nil {
-				logger.Error(err, "patch pod paused annotation failed",
-					"at", agentsv1alpha1.SandboxPausedReasonSetPause)
+				klog.ErrorS(err, "patch pod paused annotation failed",
+					"sandbox", klog.KObj(box), "at", agentsv1alpha1.SandboxPausedReasonSetPause)
 				return err
 			}
-			logger.Info("patch pod paused annotations success",
-				"at", agentsv1alpha1.SandboxPausedReasonSetPause)
+			klog.InfoS("patch pod paused annotations success",
+				"sandbox", klog.KObj(box), "at", agentsv1alpha1.SandboxPausedReasonSetPause)
 			return nil
 		}
 
 		podCond := utils.GetPodCondition(&pod.Status, utils.PodConditionContainersPaused)
 		if podCond == nil || podCond.Status == corev1.ConditionFalse {
-			logger.Info("sandbox is pausing")
+			klog.InfoS("sandbox is pausing", "sandbox", klog.KObj(box))
 			return nil
 		} else {
 			cond.Reason = SandboxPausedReasonPausedSucceed
 			// 基于虚拟化的方案，管控会直接上报Reason=PauseReleased，需要直接走删除Pod的逻辑
 			if isPodReleasedAfterPaused(pod, podCond) {
-				logger.Info("pod is released during SetPause, skip PauseSucceed and delete it directly")
+				klog.InfoS("pod is released during SetPause, skip PauseSucceed and delete it directly", "sandbox", klog.KObj(box))
 				cond.Reason = agentsv1alpha1.SandboxPausedReasonDeletePod
 				r.deletePodAndReserveInstance(ctx, pod)
 			}
@@ -190,7 +188,7 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 		// 底层状态上报的问题：https://project.aone.alibaba-inc.com/v2/project/2007386/bug/80694173#
 		// 0328 二合一/新算力 E2E 测试失败分析
 		if isPodReleasedAfterPaused(pod, podCond) {
-			logger.Info("pod is released, and delete it")
+			klog.InfoS("pod is released, and delete it", "sandbox", klog.KObj(box))
 			cond.Reason = agentsv1alpha1.SandboxPausedReasonDeletePod
 			utils.SetSandboxCondition(newStatus, *cond)
 		}
@@ -208,7 +206,7 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 		}
 		// Pod 删除未完成，等待
 		if !pod.DeletionTimestamp.IsZero() {
-			logger.Info("Sandbox wait pod paused")
+			klog.InfoS("Sandbox wait pod paused", "sandbox", klog.KObj(box))
 			return nil
 		}
 		// 删除之前需要先 patch reserved 标，保证底层不删除实例
@@ -219,26 +217,25 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 
 // deletePodAndReserveInstance 删除 pod 但是保留 ACS Instance 底层实例
 func (r *acsControl) deletePodAndReserveInstance(ctx context.Context, pod *corev1.Pod) error {
-	logger := logf.FromContext(ctx).WithValues("pod", klog.KObj(pod))
 	// 删除之前需要先 patch reserved 标，保证底层不删除实例
 	if value, ok := pod.Annotations[utils.PodAnnotationReserveInstance]; !ok || value != utils.True {
 		clone := pod.DeepCopy()
 		body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s"}}}`, utils.PodAnnotationReserveInstance, utils.True)
 		if err := r.Patch(ctx, clone, client.RawPatch(types.StrategicMergePatchType, []byte(body))); err != nil {
-			logger.Error(err, "patch pod reserved annotation failed",
-				"at", agentsv1alpha1.SandboxPausedReasonSetPause)
+			klog.ErrorS(err, "patch pod reserved annotation failed",
+				"pod", klog.KObj(pod), "at", agentsv1alpha1.SandboxPausedReasonSetPause)
 			return err
 		}
-		logger.Info("patch pod reserved annotations success")
+		klog.InfoS("patch pod reserved annotations success", "pod", klog.KObj(pod))
 		pod = clone
 	}
 	// 删除 Pod
 	err := r.Delete(ctx, pod)
 	if err != nil && !errors.IsNotFound(err) {
-		logger.Error(err, "Delete pod failed")
+		klog.ErrorS(err, "Delete pod failed", "pod", klog.KObj(pod))
 		return err
 	}
-	logger.Info("Delete pod and reserve instance success")
+	klog.InfoS("Delete pod and reserve instance success", "pod", klog.KObj(pod))
 	return nil
 }
 
@@ -249,8 +246,6 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 	if !utilfeature.DefaultFeatureGate.Enabled(features.FastResumingGate) || box.CreationTimestamp.Time.Before(cutoffTime) {
 		return r.normalResuming(ctx, args)
 	}
-	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
-
 	if pod != nil && !pod.DeletionTimestamp.IsZero() {
 		return nil
 	}
@@ -262,7 +257,7 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 		if err != nil {
 			// 如果已经存在了，需要等待 informer 缓存数据
 			if errors.IsAlreadyExists(err) {
-				logger.Info("resume: pod already exists, wait for informer cache")
+				klog.InfoS("resume: pod already exists, wait for informer cache", "sandbox", klog.KObj(box))
 				return nil
 			}
 			return err
@@ -294,24 +289,31 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 		clone := pod.DeepCopy()
 		body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":null}}}`, utils.PodAnnotationSandboxPause)
 		if err = r.Patch(context.TODO(), clone, client.RawPatch(types.StrategicMergePatchType, []byte(body))); err != nil {
-			logger.Error(err, "remove pod paused annotation failed",
-				"at", agentsv1alpha1.SandboxPausedReasonSetPause)
+			klog.ErrorS(err, "remove pod paused annotation failed",
+				"sandbox", klog.KObj(box), "at", agentsv1alpha1.SandboxPausedReasonSetPause)
 			return err
 		}
-		logger.Info("remove pod paused annotations success",
-			"at", agentsv1alpha1.SandboxPausedReasonSetPause)
+		klog.InfoS("remove pod paused annotations success",
+			"sandbox", klog.KObj(box), "at", agentsv1alpha1.SandboxPausedReasonSetPause)
 		return nil
 	}
 
 	resumedCondition := utils.GetPodCondition(&pod.Status, utils.PodConditionContainersResumed)
 	if resumedCondition != nil && resumedCondition.Reason == utils.PodResumedReasonResumeStageMismatch {
-		logger.Info("sandbox resume stage mismatch, and delete pod to resume again")
+		klog.InfoS("sandbox resume stage mismatch, and delete pod to resume again", "sandbox", klog.KObj(box))
 		return r.deletePodAndReserveInstance(ctx, pod)
 	}
 
 	if pod.Status.Phase == corev1.PodRunning {
 		pCond := utils.GetPodCondition(&pod.Status, corev1.PodReady)
 		if pCond == nil || pCond.Status == corev1.ConditionFalse {
+			klog.InfoS("pod not ready yet, waiting", "sandbox", klog.KObj(box), "podReadyCondition", pCond)
+			return nil
+		}
+		// 正常情况下，休眠成功 Pod Ready=False，但是，极端场景底层eci-agent不能保证一定上报。
+		// 唤醒时，需要判断 resumedCondition Status=True，主要是为了给休眠成功依旧保持 Pod Ready=True 进行兜底。
+		if resumedCondition == nil || resumedCondition.Status == corev1.ConditionFalse {
+			klog.InfoS("pod not resumed yet, waiting", "sandbox", klog.KObj(box), "resumedCondition", resumedCondition)
 			return nil
 		}
 		// only pod ready, sandbox transfer to running phase
@@ -472,7 +474,6 @@ func (r *acsControl) EnsureSandboxUpgraded(ctx context.Context, args EnsureFuncA
 
 func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFuncArgs) error {
 	pod, box, _ := args.Pod, args.Box, args.NewStatus
-	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 	var err error
 	// 当sandbox处于paused时，需要通过vk直接调用底层接口来删除底层Instance实例
 	if box.Spec.Paused {
@@ -480,12 +481,12 @@ func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFun
 			clone := box.DeepCopy()
 			body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s"}}}`, utils.SandboxAnnotationEnableVKDeleteInstance, utils.True)
 			if err = r.Patch(context.TODO(), clone, client.RawPatch(types.MergePatchType, []byte(body))); err != nil {
-				logger.Error(err, "update sandbox annotation[alibabacloud.com/enable-vk-delete-instance] failed")
+				klog.ErrorS(err, "update sandbox annotation[alibabacloud.com/enable-vk-delete-instance] failed", "sandbox", klog.KObj(box))
 				return err
 			}
-			logger.Info("update sandbox annotation[alibabacloud.com/enable-vk-delete-instance]=true success")
+			klog.InfoS("update sandbox annotation[alibabacloud.com/enable-vk-delete-instance]=true success", "sandbox", klog.KObj(box))
 		}
-		logger.Info("waiting vk delete instance")
+		klog.InfoS("waiting vk delete instance", "sandbox", klog.KObj(box))
 		return nil
 	}
 
@@ -493,30 +494,28 @@ func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFun
 	if pod == nil {
 		_, err = utils.PatchFinalizer(ctx, r.Client, box, utils.RemoveFinalizerOpType, utils.SandboxFinalizer)
 		if err != nil {
-			logger.Error(err, "update sandbox finalizer failed")
+			klog.ErrorS(err, "update sandbox finalizer failed", "sandbox", klog.KObj(box))
 			return err
 		}
-		logger.Info("remove sandbox finalizer success")
+		klog.InfoS("remove sandbox finalizer success", "sandbox", klog.KObj(box))
 		return nil
 	} else if !pod.DeletionTimestamp.IsZero() {
-		logger.Info("pod is in deleting, and wait a moment")
+		klog.InfoS("pod is in deleting, and wait a moment", "sandbox", klog.KObj(box))
 		return nil
 	}
 
 	err = r.Delete(ctx, pod)
 	if err != nil && !errors.IsNotFound(err) {
-		logger.Error(err, "delete pod failed")
+		klog.ErrorS(err, "delete pod failed", "sandbox", klog.KObj(box))
 		return err
 	}
-	logger.Info("delete pod success")
+	klog.InfoS("delete pod success", "sandbox", klog.KObj(box))
 	return nil
 }
 
 func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox, newStatus *agentsv1alpha1.SandboxStatus) (*corev1.Pod, error) {
-	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
-
 	if box.Annotations[utils.SandboxAnnotationDisablePodCreation] == utils.True {
-		logger.Info("pod creation disabled")
+		klog.InfoS("pod creation disabled", "sandbox", klog.KObj(box))
 		return nil, nil
 	}
 	pod, err := GenerateAcsPodFromSandbox(ctx, r.Client, box, newStatus.UpdateRevision)
@@ -531,15 +530,14 @@ func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox,
 	err = r.Create(ctx, pod)
 	if err != nil {
 		ScaleExpectation.ObserveScale(GetControllerKey(box), expectations.Create, box.Name)
-		logger.Error(err, "create pod failed")
+		klog.ErrorS(err, "create pod failed", "sandbox", klog.KObj(box))
 		return nil, err
 	}
-	logger.Info("create pod success", "Body", utils.DumpJson(pod))
+	klog.InfoS("create pod success", "sandbox", klog.KObj(box), "Body", utils.DumpJson(pod))
 	return pod, nil
 }
 
 func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agentsv1alpha1.Sandbox, revision string) (*corev1.Pod, error) {
-	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 	pod, err := GeneratePodFromSandbox(ctx, cli, box, revision)
 	if err != nil {
 		return nil, err
@@ -568,15 +566,13 @@ func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agen
 	podTemplate := &pod.Spec
 	injectErr := sidecarutils.InjectPodTemplateCSIAndRuntimeSidecar(ctx, box, podTemplate, cli)
 	if injectErr != nil {
-		logger.Error(injectErr, "failed to inject pod template with csi sidecar or runtime sidecar")
+		klog.ErrorS(injectErr, "failed to inject pod template with csi sidecar or runtime sidecar", "sandbox", klog.KObj(box))
 		return nil, injectErr
 	}
 	return pod, nil
 }
 
 func (r *acsControl) resumeAcsPod(ctx context.Context, pod *corev1.Pod) error {
-	logger := logf.FromContext(ctx).WithValues("pod", klog.KObj(pod))
-
 	// patch pod condition
 	conditions := corev1.PodStatus{
 		Conditions: []corev1.PodCondition{
@@ -591,13 +587,13 @@ func (r *acsControl) resumeAcsPod(ctx context.Context, pod *corev1.Pod) error {
 	rcvObject := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: pod.Namespace, Name: pod.Name}}
 	err := r.Status().Patch(ctx, rcvObject, client.RawPatch(types.StrategicMergePatchType, []byte(patchBody)))
 	if err != nil {
-		logger.Error(err, "resume and patch pod failed")
+		klog.ErrorS(err, "resume and patch pod failed", "pod", klog.KObj(pod))
 		return err
 	}
 	// 这个场景出现过 sandbox controller 多次patch的情况，极端场景下，sandbox patch 之后，vk 处理了，然后 sandbox 又进行了patch
 	// 这种情况，会导致Sandbox处于没办法唤醒的情况。因此，sandbox controller 需要保证不会patch两次。
 	ResourceVersionExpectations.Expect(rcvObject)
-	logger.Info("resume and patch pod success with hibernate")
+	klog.InfoS("resume and patch pod success with hibernate", "pod", klog.KObj(pod))
 	return nil
 }
 
