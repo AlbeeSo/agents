@@ -316,14 +316,40 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 		}
 		// only pod ready, sandbox transfer to running phase
 		newStatus.Phase = agentsv1alpha1.SandboxRunning
-		syncSandboxStatusFromPod(pod, newStatus)
+
+		// Sync PodInfo (IP/NodeName/UID) before Initialize to ensure runtimeURL is resolvable
+		// (pod IP may have changed after resume). Note: we intentionally do NOT set Ready=True
+		// here; Ready is only set after Initialize succeeds, so that sandbox-manager's
+		// NewSandboxResumeTask (which gates on state==Running, requiring Ready==True)
+		// won't observe a premature Running state before init/CSI-mount completes.
+		newStatus.NodeName = pod.Spec.NodeName
+		newStatus.SandboxIp = pod.Status.PodIP
+		newStatus.PodInfo = agentsv1alpha1.PodInfo{
+			PodIP:    pod.Status.PodIP,
+			NodeName: pod.Spec.NodeName,
+			PodUID:   pod.UID,
+		}
+
 		// Perform post-resume initialization: re-init runtime and re-mount dynamic CSI volumes.
 		// After a pause/resume cycle the pod is restored, so runtime and CSI mounts need
 		// to be re-established before marking the sandbox as Ready.
 		if err := r.initializer.Initialize(ctx, box, newStatus); err != nil {
-			klog.ErrorS(err, "Failed to perform post-resume initialization", "sandbox", klog.KObj(box))
+			klog.ErrorS(err, "post-resume initialization failed (runtime re-init or CSI re-mount)", "sandbox", klog.KObj(box))
+			r.recorder.Event(box, corev1.EventTypeWarning, "PostResumeInitFailed",
+				fmt.Sprintf("Failed to perform post-resume initialization (runtime re-init + CSI storage re-mount): %v", err))
 			return err
 		}
+		r.recorder.Event(box, corev1.EventTypeNormal, "PostResumeInitSucceeded",
+			"Post-resume initialization completed successfully (runtime re-init + CSI storage re-mount)")
+		utils.SetSandboxCondition(newStatus, metav1.Condition{
+			Type:               string(agentsv1alpha1.SandboxConditionPostResumeInit),
+			Status:             metav1.ConditionTrue,
+			Reason:             agentsv1alpha1.SandboxPostResumeInitReasonSucceeded,
+			Message:            "Runtime re-init and CSI storage re-mount completed",
+			LastTransitionTime: metav1.Now(),
+		})
+
+		syncSandboxStatusFromPod(pod, newStatus)
 		//同步 ACS 相关配置
 		syncAcsInfoFromPod(pod, newStatus)
 		// 设置 SandboxResumed Status=True
