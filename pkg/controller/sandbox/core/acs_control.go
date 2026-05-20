@@ -325,25 +325,25 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 		// After a pause/resume cycle the pod is restored, so runtime and CSI mounts need
 		// to be re-established before marking the sandbox as Ready.
 		if err := r.initializer.Initialize(ctx, box, newStatus); err != nil {
-			klog.ErrorS(err, "post-resume initialization failed (runtime re-init or CSI re-mount)", "sandbox", klog.KObj(box))
+			klog.ErrorS(err, "post-resume initialization failed", "sandbox", klog.KObj(box))
 			r.recorder.Event(box, corev1.EventTypeWarning, "PostResumeInitFailed",
 				fmt.Sprintf("Failed to perform post-resume initialization (runtime re-init + CSI storage re-mount): %v", err))
 			utils.SetSandboxCondition(newStatus, metav1.Condition{
-				Type:               string(agentsv1alpha1.SandboxConditionPostResumeInit),
+				Type:               string(agentsv1alpha1.RuntimeInitialized),
 				Status:             metav1.ConditionFalse,
-				Reason:             agentsv1alpha1.SandboxPostResumeInitReasonFailed,
-				Message:            utils.TruncateConditionMessage(fmt.Sprintf("Runtime re-init or CSI storage re-mount failed: %v", err)),
+				Reason:             agentsv1alpha1.SandboxConditionRuntimeInitReasonFailed,
+				Message:            utils.TruncateConditionMessage(fmt.Sprintf("Runtime initialization failed: %v", err)),
 				LastTransitionTime: metav1.Now(),
 			})
 			return err
 		}
 		r.recorder.Event(box, corev1.EventTypeNormal, "PostResumeInitSucceeded",
-			"Post-resume initialization completed successfully (runtime re-init + CSI storage re-mount)")
+			"Post-resume initialization completed successfully")
 		utils.SetSandboxCondition(newStatus, metav1.Condition{
-			Type:               string(agentsv1alpha1.SandboxConditionPostResumeInit),
+			Type:               string(agentsv1alpha1.RuntimeInitialized),
 			Status:             metav1.ConditionTrue,
-			Reason:             agentsv1alpha1.SandboxPostResumeInitReasonSucceeded,
-			Message:            "Runtime re-init and CSI storage re-mount completed",
+			Reason:             agentsv1alpha1.SandboxConditionRuntimeInitReasonSucceeded,
+			Message:            "Runtime initialization completed",
 			LastTransitionTime: metav1.Now(),
 		})
 
@@ -566,7 +566,7 @@ func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agen
 	// inner code using the controller to inject csi containers
 	// fetch the configmap and parse the configuration based on the controller runtime
 	podTemplate := &pod.Spec
-	injectErr := sidecarutils.InjectPodTemplateCSIAndRuntimeSidecar(ctx, box, podTemplate, cli)
+	injectErr := sidecarutils.InjectPodTemplateCSIAndRuntimeUsingCache(ctx, box, podTemplate, cli)
 	if injectErr != nil {
 		klog.ErrorS(injectErr, "failed to inject pod template with csi sidecar or runtime sidecar", "sandbox", klog.KObj(box))
 		return nil, injectErr

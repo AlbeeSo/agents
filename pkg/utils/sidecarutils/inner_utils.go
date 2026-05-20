@@ -1,3 +1,19 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 package sidecarutils
 
 import (
@@ -16,9 +32,19 @@ import (
 	"github.com/openkruise/agents/pkg/utils"
 )
 
+// InjectPodTemplateCSIAndRuntimeUsingCache injects CSI mount and agent-runtime
+// sidecars directly into the given PodSpec for the inner pod-creation path,
+// where only the PodSpec (not a full Pod object) is available.
+//
+// It deliberately handles only the csi and agent-runtime runtimes, reusing the
+// shared low-level helpers (parseInjectConfig / setCSIMountContainer /
+// setAgentRuntimeContainer / isContainersExists). Other runtimes such as
+// egress-control are intentionally ignored here and must be handled via the
+// full-Pod entrypoint InjectSandboxRuntimes.
 func InjectPodTemplateCSIAndRuntimeUsingCache(ctx context.Context, sandbox *agentsv1alpha1.Sandbox, podSpec *corev1.PodSpec, client client.Client) error {
 	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(sandbox))
-	if !enableInjectCsiMountConfig(sandbox) && !enableInjectAgentRuntimeConfig(sandbox) {
+	if !IsRuntimeEnabled(sandbox, agentsv1alpha1.RuntimeConfigForInjectCsiMount) &&
+		!IsRuntimeEnabled(sandbox, agentsv1alpha1.RuntimeConfigForInjectAgentRuntime) {
 		return nil
 	}
 
@@ -37,5 +63,28 @@ func InjectPodTemplateCSIAndRuntimeUsingCache(ctx context.Context, sandbox *agen
 		logger.Error(err, "failed to fetch injection configuration")
 		return err
 	}
-	return doSidecarInjection(ctx, sandbox, podSpec, config.Data)
+
+	// Dispatch by runtime name. Only csi and agent-runtime are handled here
+	// because they operate solely on PodSpec; other runtimes (e.g. egress-control)
+	// need the full Pod object and are intentionally skipped in this entrypoint.
+	for _, runtime := range sandbox.Spec.Runtimes {
+		runtimeInjectConfig, err := parseInjectConfig(ctx, runtime.Name, config.Data)
+		if err != nil {
+			logger.Error(err, "failed to parse runtime injection configuration", "runtime", runtime.Name)
+			return err
+		}
+		switch runtime.Name {
+		case agentsv1alpha1.RuntimeConfigForInjectAgentRuntime:
+			if !isContainersExists(podSpec.InitContainers, runtimeInjectConfig.Sidecars) &&
+				!isContainersExists(podSpec.Containers, runtimeInjectConfig.Sidecars) {
+				setAgentRuntimeContainer(ctx, podSpec, runtimeInjectConfig)
+			}
+		case agentsv1alpha1.RuntimeConfigForInjectCsiMount:
+			if !isContainersExists(podSpec.InitContainers, runtimeInjectConfig.Sidecars) &&
+				!isContainersExists(podSpec.Containers, runtimeInjectConfig.Sidecars) {
+				setCSIMountContainer(ctx, podSpec, runtimeInjectConfig)
+			}
+		}
+	}
+	return nil
 }
