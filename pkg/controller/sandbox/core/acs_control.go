@@ -756,9 +756,31 @@ func (r *acsControl) performRecreateUpgrade(ctx context.Context, args EnsureFunc
 		return false, nil
 	}
 
+	// Step 4: Perform post-recreate-upgrade initialization (re-init runtime, re-mount CSI).
 	if err := r.initializer.Initialize(ctx, box, newStatus); err != nil {
-		klog.ErrorS(err, "Failed to perform re-init, re-mount initialization", "sandbox", klog.KObj(box))
+		klog.ErrorS(err, "post-upgrade initialization failed", "sandbox", klog.KObj(box))
+		r.recorder.Event(box, corev1.EventTypeWarning, string(agentsv1alpha1.RuntimeInitialized),
+			fmt.Sprintf("Failed to perform post-upgrade initialization: %v", err))
+		utils.SetSandboxCondition(newStatus, metav1.Condition{
+			Type:   string(agentsv1alpha1.RuntimeInitialized),
+			Status: metav1.ConditionFalse,
+			Reason: agentsv1alpha1.SandboxConditionRuntimeInitReasonFailed,
+			// TODO to differentiate init and mount errors
+			Message:            utils.TruncateConditionMessage(fmt.Sprintf("Runtime initialization failed: %v", err)),
+			LastTransitionTime: metav1.Now(),
+		})
 		return false, err
 	}
+
+	r.recorder.Event(box, corev1.EventTypeNormal, string(agentsv1alpha1.RuntimeInitialized),
+		"Post-upgrade initialization completed successfully")
+	utils.SetSandboxCondition(newStatus, metav1.Condition{
+		Type:               string(agentsv1alpha1.RuntimeInitialized),
+		Status:             metav1.ConditionTrue,
+		Reason:             agentsv1alpha1.SandboxConditionRuntimeInitReasonSucceeded,
+		Message:            "Runtime initialization completed",
+		LastTransitionTime: metav1.Now(),
+	})
+
 	return true, nil
 }
