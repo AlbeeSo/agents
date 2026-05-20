@@ -12,7 +12,12 @@ COPY ../go.sum go.sum
 # and so that source changes don't invalidate our downloaded layer
 
 # Copy the go source
-COPY ../cmd/agent-sandbox-controller/main.go cmd/main.go
+# Copy the whole cmd/agent-sandbox-controller directory (not just main.go) so that
+# sibling files like inner.go are linked into the binary. Without this, blank-imports
+# placed in inner.go (e.g. enterprise SecurityTokenPropagator registration in
+# pkg/utils/identityutils/core/inner_security_token_propagator.go) would be silently
+# dropped and their init() would never run.
+COPY ../cmd/agent-sandbox-controller/ cmd/agent-sandbox-controller/
 COPY ../api api/
 COPY ../pkg pkg/
 COPY ../client client/
@@ -31,7 +36,7 @@ RUN --mount=type=ssh go mod download
 # was called. For example, if we call make docker-build in a local env which has the Apple Silicon M1 SO
 # the docker BUILDPLATFORM arg will be linux/arm64 when for Apple x86 it will be linux/amd64. Therefore,
 # by leaving it empty we can ensure that the container and binary shipped on it will have the same platform.
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build  -ldflags "-X main.version=${VERSION}" -a -o manager cmd/main.go
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build  -ldflags "-X main.version=${VERSION}" -a -o manager ./cmd/agent-sandbox-controller
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
