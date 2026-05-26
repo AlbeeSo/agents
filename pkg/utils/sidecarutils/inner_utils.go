@@ -30,16 +30,7 @@ import (
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/sandbox-manager/consts"
 	"github.com/openkruise/agents/pkg/utils"
-)
-
-const (
-	// annotationTrafficProxy is the pod annotation that indicates the network policy mode.
-	// When its value equals modeEnhancedTrafficPolicy, the traffic proxy sidecar is
-	// automatically injected even if not explicitly listed in sandbox.spec.runtimes.
-	annotationTrafficProxy = "network.alibabacloud.com/network-policy-mode"
-
-	// modeEnhancedTrafficPolicy is the annotation value that triggers traffic proxy injection.
-	modeEnhancedTrafficPolicy = "enhanced-traffic-policy"
+	trafficproxy "github.com/openkruise/agents/pkg/utils/sidecarutils/traffic-proxy"
 )
 
 // InjectSandboxRuntimesUsingCache is the inner pod-creation entrypoint for
@@ -67,7 +58,7 @@ func InjectSandboxRuntimesUsingCache(ctx context.Context, sandbox *agentsv1alpha
 	}
 
 	runtimes := extractRuntimes(sandbox)
-	if pod.Annotations[annotationTrafficProxy] == modeEnhancedTrafficPolicy {
+	if trafficproxy.ShouldInjectTrafficProxy(pod) {
 		runtimes = append(runtimes, agentsv1alpha1.RuntimeConfigForInjectTrafficProxy)
 	}
 
@@ -75,5 +66,5 @@ func InjectSandboxRuntimesUsingCache(ctx context.Context, sandbox *agentsv1alpha
 }
 
 func shouldInjectRuntimes(sandbox *agentsv1alpha1.Sandbox, pod *corev1.Pod) bool {
-	return len(sandbox.Spec.Runtimes) > 0 || pod.Annotations[annotationTrafficProxy] == modeEnhancedTrafficPolicy
+	return len(sandbox.Spec.Runtimes) > 0 || trafficproxy.ShouldInjectTrafficProxy(pod)
 }
