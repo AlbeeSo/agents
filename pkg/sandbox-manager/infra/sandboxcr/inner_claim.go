@@ -82,8 +82,7 @@ func createPodInsteadOfSandbox(ctx context.Context, box *v1alpha1.Sandbox, clien
 
 	// inner code using the controller to inject csi containers
 	// fetch the configmap and parse the configuration based on the controller runtime
-	podTemplate := &pod.Spec
-	injectErr := sidecarutils.InjectPodTemplateCSIAndRuntimeUsingCache(ctx, box, podTemplate, client)
+	injectErr := sidecarutils.InjectSandboxRuntimesUsingCache(ctx, box, pod, client)
 	if injectErr != nil {
 		logger.Error(injectErr, "failed to inject pod template with csi sidecar or runtime sidecar")
 		return nil, injectErr

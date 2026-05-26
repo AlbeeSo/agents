@@ -32,19 +32,21 @@ import (
 	"github.com/openkruise/agents/pkg/utils"
 )
 
-// InjectPodTemplateCSIAndRuntimeUsingCache injects CSI mount and agent-runtime
-// sidecars directly into the given PodSpec for the inner pod-creation path,
-// where only the PodSpec (not a full Pod object) is available.
-//
-// It deliberately handles only the csi and agent-runtime runtimes, reusing the
-// shared low-level helpers (parseInjectConfig / setCSIMountContainer /
-// setAgentRuntimeContainer / isContainersExists). Other runtimes such as
-// egress-control are intentionally ignored here and must be handled via the
-// full-Pod entrypoint InjectSandboxRuntimes.
-func InjectPodTemplateCSIAndRuntimeUsingCache(ctx context.Context, sandbox *agentsv1alpha1.Sandbox, podSpec *corev1.PodSpec, client client.Client) error {
+const (
+	// annotationTrafficProxy is the pod annotation that indicates the network policy mode.
+	// When its value equals modeEnhancedTrafficPolicy, the traffic proxy sidecar is
+	// automatically injected even if not explicitly listed in sandbox.spec.runtimes.
+	annotationTrafficProxy = "network.alibabacloud.com/network-policy-mode"
+
+	// modeEnhancedTrafficPolicy is the annotation value that triggers traffic proxy injection.
+	modeEnhancedTrafficPolicy = "enhanced-traffic-policy"
+)
+
+// InjectSandboxRuntimesUsingCache is the inner pod-creation entrypoint for
+// sidecar injection.
+func InjectSandboxRuntimesUsingCache(ctx context.Context, sandbox *agentsv1alpha1.Sandbox, pod *corev1.Pod, client client.Client) error {
 	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(sandbox))
-	if !IsRuntimeEnabled(sandbox, agentsv1alpha1.RuntimeConfigForInjectCsiMount) &&
-		!IsRuntimeEnabled(sandbox, agentsv1alpha1.RuntimeConfigForInjectAgentRuntime) {
+	if !shouldInjectRuntimes(sandbox, pod) {
 		return nil
 	}
 
@@ -64,27 +66,14 @@ func InjectPodTemplateCSIAndRuntimeUsingCache(ctx context.Context, sandbox *agen
 		return err
 	}
 
-	// Dispatch by runtime name. Only csi and agent-runtime are handled here
-	// because they operate solely on PodSpec; other runtimes (e.g. egress-control)
-	// need the full Pod object and are intentionally skipped in this entrypoint.
-	for _, runtime := range sandbox.Spec.Runtimes {
-		runtimeInjectConfig, err := parseInjectConfig(ctx, runtime.Name, config.Data)
-		if err != nil {
-			logger.Error(err, "failed to parse runtime injection configuration", "runtime", runtime.Name)
-			return err
-		}
-		switch runtime.Name {
-		case agentsv1alpha1.RuntimeConfigForInjectAgentRuntime:
-			if !isContainersExists(podSpec.InitContainers, runtimeInjectConfig.Sidecars) &&
-				!isContainersExists(podSpec.Containers, runtimeInjectConfig.Sidecars) {
-				setAgentRuntimeContainer(ctx, podSpec, runtimeInjectConfig)
-			}
-		case agentsv1alpha1.RuntimeConfigForInjectCsiMount:
-			if !isContainersExists(podSpec.InitContainers, runtimeInjectConfig.Sidecars) &&
-				!isContainersExists(podSpec.Containers, runtimeInjectConfig.Sidecars) {
-				setCSIMountContainer(ctx, podSpec, runtimeInjectConfig)
-			}
-		}
+	runtimes := extractRuntimes(sandbox)
+	if pod.Annotations[annotationTrafficProxy] == modeEnhancedTrafficPolicy {
+		runtimes = append(runtimes, agentsv1alpha1.RuntimeConfigForInjectTrafficProxy)
 	}
-	return nil
+
+	return doSidecarInjection(ctx, runtimes, pod, config.Data)
+}
+
+func shouldInjectRuntimes(sandbox *agentsv1alpha1.Sandbox, pod *corev1.Pod) bool {
+	return len(sandbox.Spec.Runtimes) > 0 || pod.Annotations[annotationTrafficProxy] == modeEnhancedTrafficPolicy
 }
