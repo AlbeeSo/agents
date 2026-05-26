@@ -58,8 +58,11 @@ git fetch "${UPSTREAM_REMOTE}"
 git fetch "${ORIGIN_REMOTE}"
 git checkout "${MASTER_BRANCH}"
 git rebase "${UPSTREAM_REMOTE}/${MASTER_BRANCH}"
-git push "${ORIGIN_REMOTE}" "${MASTER_BRANCH}"
-echo "    master 已同步"
+if git push "${ORIGIN_REMOTE}" "${MASTER_BRANCH}" 2>/dev/null; then
+    echo "    master 已同步到 origin"
+else
+    echo "    ⚠️  origin/master 为保护分支，跳过推送（不影响后续 cherry-pick）"
+fi
 
 # ----------------------------------------------------------------
 # Step 2: Find new commits on master not in develop
