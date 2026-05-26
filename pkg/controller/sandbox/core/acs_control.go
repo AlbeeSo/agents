@@ -31,16 +31,16 @@ import (
 // 定义ACS控制器的操作阶段
 const (
 	// Patch操作（统一一个 Phase，不再按业务子类型细分）
-	AcsPatch tracing.Phase = "ACS-Patch"
+	AcsPatch = "ACS-Patch"
 
 	// Pod操作
-	AcsCreatePod tracing.Phase = "ACS-Create-Pod"
-	AcsDeletePod tracing.Phase = "ACS-Delete-Pod"
-	AcsPausePod  tracing.Phase = "ACS-Pause-Pod"
-	AcsResumePod tracing.Phase = "ACS-Resume-Pod"
+	AcsCreatePod = "ACS-Create-Pod"
+	AcsDeletePod = "ACS-Delete-Pod"
+	AcsPausePod  = "ACS-Pause-Pod"
+	AcsResumePod = "ACS-Resume-Pod"
 
 	// 初始化操作（agent runtime 初始化，post-resume 与 post-upgrade 共用）
-	AcsAgentRuntimeInit tracing.Phase = "ACS-Agent-Runtime-Init"
+	AcsAgentRuntimeInit = "ACS-Agent-Runtime-Init"
 )
 
 const (
@@ -66,6 +66,9 @@ type acsControl struct {
 }
 
 func NewAcsControl(args SandboxControlArgs) SandboxControl {
+	// 初始化 trace 日志文件（内部会检查 SandboxTraceLogGate 以决定是否真正打开文件）。
+	// sync.Once 保证多次调用只生效一次。
+	tracing.InitTraceFile()
 	control := &acsControl{
 		Client:               args.Client,
 		recorder:             args.Recorder,

@@ -28,13 +28,13 @@ import (
 
 // TraceOperation 通用的操作追踪装饰器，委托给 tracing 包。
 // 用法: r.TraceOperation(ctx, AcsCreatePod, pod, func() error { return r.Create(ctx, pod) })
-func (r *acsControl) TraceOperation(ctx context.Context, phase tracing.Phase, obj interface{}, operation func() error) error {
+func (r *acsControl) TraceOperation(ctx context.Context, phase string, obj interface{}, operation func() error) error {
 	return tracing.TraceOperation(ctx, phase, obj, operation)
 }
 
 // TraceOperationTreatNotFoundAsSuccess 包装一个操作并记录 trace，将 NotFound 在 trace 中视为成功。
 // 原始 error（包括 NotFound）仍会返回给调用方自行处理。
 // 用于 Delete 操作场景下，资源已不存在是可接受的结果。
-func (r *acsControl) TraceOperationTreatNotFoundAsSuccess(ctx context.Context, phase tracing.Phase, obj interface{}, operation func() error) error {
+func (r *acsControl) TraceOperationTreatNotFoundAsSuccess(ctx context.Context, phase string, obj interface{}, operation func() error) error {
 	return tracing.TraceOperationTreatNotFoundAsSuccess(ctx, phase, obj, operation)
 }

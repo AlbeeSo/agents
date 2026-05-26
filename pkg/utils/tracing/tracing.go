@@ -57,11 +57,14 @@ import (
 
 // --- Trace file output configuration ---
 
-// Phase represents a trace operation phase identifier.
-// Each phase corresponds to a specific lifecycle operation in the controller.
-type Phase string
-
 const (
+	// envTraceLogFile overrides the default trace log file path.
+	envTraceLogFile = "SANDBOX_TRACE_LOG_FILE"
+	// envTraceMaxSizeMB overrides the default max trace log file size (in MB).
+	envTraceMaxSizeMB = "SANDBOX_TRACE_MAX_SIZE_MB"
+	// envClusterID provides the K8s cluster id written to trace entries.
+	envClusterID = "CLUSTER_ID"
+
 	// defaultTraceLogFile is the default path for the trace log file.
 	// Override via environment variable SANDBOX_TRACE_LOG_FILE.
 	defaultTraceLogFile = "/var/log/tracing/trace.log"
@@ -88,31 +91,24 @@ var (
 	clusterID string
 )
 
-// 包初始化时主动调用一次 initTraceFile，避免每次写日志都判断/触发懒加载。
-// 仅在 SandboxTraceLogGate 开启时才初始化 trace 日志文件；未开启时 traceLogger 保持 nil，
-// writeTraceToFile 会直接返回，避免在非 ACS 环境下创建 /var/log/tracing/ 失败。
-func init() {
-	clusterID = os.Getenv("CLUSTER_ID")
-	if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxTraceLogGate) {
-		return
-	}
-	initTraceFile()
-}
-
 // getTraceFilePath returns the trace log file path from env or default.
 func getTraceFilePath() string {
-	if p := os.Getenv("SANDBOX_TRACE_LOG_FILE"); p != "" {
+	if p := os.Getenv(envTraceLogFile); p != "" {
 		return p
 	}
 	return defaultTraceLogFile
 }
 
-// initTraceFile initializes the trace log file (creates directory if needed)
-// and constructs a goroutine-safe *log.Logger for subsequent writes.
-// Called once via sync.Once at package init; tests may reset traceFileOnce/
-// traceLogger and invoke this function explicitly.
-func initTraceFile() {
+// InitTraceFile 初始化 trace 日志文件（必要时创建目录），并构造并发安全的 *log.Logger 供后续写入使用。
+// 仅当 SandboxTraceLogGate 开启时才打开 trace 文件；关闭时 traceLogger 保持 nil，
+// writeTraceToFile 直接返回，避免在非 ACS 环境下创建 /var/log/tracing/ 失败。
+// 由调用方（如 NewAcsControl）在启动时显式调用；sync.Once 保证重复调用安全。
+func InitTraceFile() {
 	traceFileOnce.Do(func() {
+		clusterID = os.Getenv(envClusterID)
+		if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxTraceLogGate) {
+			return
+		}
 		path := getTraceFilePath()
 		dir := filepath.Dir(path)
 		if err := os.MkdirAll(dir, 0755); err != nil {
@@ -121,7 +117,7 @@ func initTraceFile() {
 		}
 		rw := &truncatingWriter{
 			path:    path,
-			maxSize: getEnvInt64("SANDBOX_TRACE_MAX_SIZE_MB", defaultMaxSizeMB) * 1024 * 1024,
+			maxSize: getEnvInt64(envTraceMaxSizeMB, defaultMaxSizeMB) * 1024 * 1024,
 		}
 		if err := rw.openFile(); err != nil {
 			fmt.Fprintf(os.Stderr, "[tracing] failed to open trace log file %s: %v\n", path, err)
@@ -288,7 +284,7 @@ func extractPodInfo(obj interface{}) (podUID, instanceID string, podCreationTime
 // --- 核心埋点函数 ---
 
 // traceLog 构造并输出符合 OTel 风格的日志
-func traceLog(ctx context.Context, phase Phase, startTime time.Time, success bool, errCode string, obj interface{}) {
+func traceLog(ctx context.Context, phase string, startTime time.Time, success bool, errCode string, obj interface{}) {
 	now := time.Now().UTC()
 
 	// 1. 提取对象信息
@@ -306,7 +302,7 @@ func traceLog(ctx context.Context, phase Phase, startTime time.Time, success boo
 	// 3. 生成 SpanID
 	spanID := generateSpanID()
 
-	// 4. 构建日志结构体（Phase 已经是明确的语义标识，直接作为 lifecycle operation）
+	// 4. 构建日志结构体（phase 已经是明确的语义标识，直接作为 lifecycle operation）
 	entry := traceLogEntry{
 		TraceID: traceID,
 		SpanID:  spanID,
@@ -316,7 +312,7 @@ func traceLog(ctx context.Context, phase Phase, startTime time.Time, success boo
 			K8sResourceUUID:       podUID,
 			K8sClusterID:          clusterID,
 			K8sResourceID:         instanceID, // ACS 实例ID
-			K8sLifecycleOperation: string(phase),
+			K8sLifecycleOperation: phase,
 		},
 		StartTime: startTime.UTC().Format(time.RFC3339),
 		EndTime:   now.Format(time.RFC3339),
@@ -360,7 +356,7 @@ func traceLog(ctx context.Context, phase Phase, startTime time.Time, success boo
 //	err := tracing.TraceOperation(ctx, AcsCreatePod, pod, func() error {
 //	    return r.Create(ctx, pod)
 //	})
-func TraceOperation(ctx context.Context, phase Phase, obj interface{}, op func() error) error {
+func TraceOperation(ctx context.Context, phase string, obj interface{}, op func() error) error {
 	startTime := time.Now()
 	err := op()
 	if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxTraceLogGate) {
@@ -377,7 +373,7 @@ func TraceOperation(ctx context.Context, phase Phase, obj interface{}, op func()
 // TraceOperationTreatNotFoundAsSuccess is like TraceOperation but treats NotFound as success in trace logging.
 // The original error (including NotFound) is still returned to the caller for further handling.
 // Use this for Delete operations where NotFound is an acceptable outcome.
-func TraceOperationTreatNotFoundAsSuccess(ctx context.Context, phase Phase, obj interface{}, op func() error) error {
+func TraceOperationTreatNotFoundAsSuccess(ctx context.Context, phase string, obj interface{}, op func() error) error {
 	startTime := time.Now()
 	err := op()
 	if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxTraceLogGate) {
