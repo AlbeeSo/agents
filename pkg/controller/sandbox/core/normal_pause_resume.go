@@ -59,7 +59,10 @@ func (r *acsControl) normalPausing(ctx context.Context, args EnsureFuncArgs) err
 		if !isContainPodNormalPausedAnnotations(pod) {
 			clone := pod.DeepCopy()
 			body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s","%s":"%s"}}}`, utils.PodAnnotationSandboxPause, utils.True, utils.PodAnnotationReserveInstance, utils.True)
-			if err = r.Patch(context.TODO(), clone, client.RawPatch(types.StrategicMergePatchType, []byte(body))); err != nil {
+			err = r.TraceOperation(ctx, AcsPausePod, pod, func() error {
+				return r.Patch(ctx, clone, client.RawPatch(types.StrategicMergePatchType, []byte(body)))
+			})
+			if err != nil {
 				logger.Error(err, "Patch Pod Annotation Failed",
 					"at", agentsv1alpha1.SandboxPausedReasonSetPause)
 				return err
@@ -95,7 +98,9 @@ func (r *acsControl) normalPausing(ctx context.Context, args EnsureFuncArgs) err
 			return nil
 		}
 		// 删除 Pod
-		err = r.Delete(ctx, pod, &client.DeleteOptions{GracePeriodSeconds: pointer.Int64(30)})
+		err = r.TraceOperationIgnoreNotFound(ctx, AcsDeletePod, pod, func() error {
+			return r.Delete(ctx, pod, &client.DeleteOptions{GracePeriodSeconds: pointer.Int64(30)})
+		})
 		if err != nil && !errors.IsNotFound(err) {
 			logger.Error(err, "Delete pod failed")
 			return err

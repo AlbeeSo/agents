@@ -21,10 +21,26 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/trace"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/configuration"
 	"github.com/openkruise/agents/pkg/utils/expectations"
 	"github.com/openkruise/agents/pkg/utils/inplaceupdate"
+)
+
+// 定义ACS控制器的操作阶段
+const (
+	// Patch操作（统一一个 Phase，不再按业务子类型细分）
+	AcsPatch trace.Phase = "ACS-Patch"
+
+	// Pod操作
+	AcsCreatePod trace.Phase = "ACS-Create-Pod"
+	AcsDeletePod trace.Phase = "ACS-Delete-Pod"
+	AcsPausePod  trace.Phase = "ACS-Pause-Pod"
+	AcsResumePod trace.Phase = "ACS-Resume-Pod"
+
+	// 初始化操作（agent runtime 初始化，post-resume 与 post-upgrade 共用）
+	AcsAgentRuntimeInit trace.Phase = "ACS-Agent-Runtime-Init"
 )
 
 const (
@@ -156,7 +172,10 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 			// pause sandbox时默认加上 hibernate，保证可以走二合一模式
 			body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s","%s":"%s"}}}`,
 				utils.PodAnnotationSandboxPause, utils.True, utils.PodAnnotationPauseMode, utils.PodAnnotationHibernateMode)
-			if err = r.Patch(context.TODO(), clone, client.RawPatch(types.StrategicMergePatchType, []byte(body))); err != nil {
+			err = r.TraceOperation(ctx, AcsPausePod, pod, func() error {
+				return r.Patch(ctx, clone, client.RawPatch(types.StrategicMergePatchType, []byte(body)))
+			})
+			if err != nil {
 				klog.ErrorS(err, "patch pod paused annotation failed",
 					"sandbox", klog.KObj(box), "at", agentsv1alpha1.SandboxPausedReasonSetPause)
 				return err
@@ -221,7 +240,10 @@ func (r *acsControl) deletePodAndReserveInstance(ctx context.Context, pod *corev
 	if value, ok := pod.Annotations[utils.PodAnnotationReserveInstance]; !ok || value != utils.True {
 		clone := pod.DeepCopy()
 		body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s"}}}`, utils.PodAnnotationReserveInstance, utils.True)
-		if err := r.Patch(ctx, clone, client.RawPatch(types.StrategicMergePatchType, []byte(body))); err != nil {
+		err := r.TraceOperation(ctx, AcsPatch, pod, func() error {
+			return r.Patch(ctx, clone, client.RawPatch(types.StrategicMergePatchType, []byte(body)))
+		})
+		if err != nil {
 			klog.ErrorS(err, "patch pod reserved annotation failed",
 				"pod", klog.KObj(pod), "at", agentsv1alpha1.SandboxPausedReasonSetPause)
 			return err
@@ -230,7 +252,9 @@ func (r *acsControl) deletePodAndReserveInstance(ctx context.Context, pod *corev
 		pod = clone
 	}
 	// 删除 Pod
-	err := r.Delete(ctx, pod)
+	err := r.TraceOperationIgnoreNotFound(ctx, AcsDeletePod, pod, func() error {
+		return r.Delete(ctx, pod)
+	})
 	if err != nil && !errors.IsNotFound(err) {
 		klog.ErrorS(err, "Delete pod failed", "pod", klog.KObj(pod))
 		return err
@@ -288,7 +312,10 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 	if value, ok := pod.Annotations[utils.PodAnnotationSandboxPause]; ok && value == utils.True {
 		clone := pod.DeepCopy()
 		body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":null}}}`, utils.PodAnnotationSandboxPause)
-		if err = r.Patch(context.TODO(), clone, client.RawPatch(types.StrategicMergePatchType, []byte(body))); err != nil {
+		err := r.TraceOperation(ctx, AcsResumePod, pod, func() error {
+			return r.Patch(ctx, clone, client.RawPatch(types.StrategicMergePatchType, []byte(body)))
+		})
+		if err != nil {
 			klog.ErrorS(err, "remove pod paused annotation failed",
 				"sandbox", klog.KObj(box), "at", agentsv1alpha1.SandboxPausedReasonSetPause)
 			return err
@@ -324,7 +351,9 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 		// Perform post-resume initialization: re-init runtime and re-mount dynamic CSI volumes.
 		// After a pause/resume cycle the pod is restored, so runtime and CSI mounts need
 		// to be re-established before marking the sandbox as Ready.
-		if err := r.initializer.Initialize(ctx, box, newStatus); err != nil {
+		if err := r.TraceOperation(ctx, AcsAgentRuntimeInit, box, func() error {
+			return r.initializer.Initialize(ctx, box, newStatus)
+		}); err != nil {
 			klog.ErrorS(err, "post-resume initialization failed", "sandbox", klog.KObj(box))
 			r.recorder.Event(box, corev1.EventTypeWarning, "PostResumeInitFailed",
 				fmt.Sprintf("Failed to perform post-resume initialization (runtime re-init + CSI storage re-mount): %v", err))
@@ -480,7 +509,7 @@ func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFun
 		if value, ok := box.Annotations[utils.SandboxAnnotationEnableVKDeleteInstance]; !ok || value != utils.True {
 			clone := box.DeepCopy()
 			body := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s"}}}`, utils.SandboxAnnotationEnableVKDeleteInstance, utils.True)
-			if err = r.Patch(context.TODO(), clone, client.RawPatch(types.MergePatchType, []byte(body))); err != nil {
+			if err = r.Patch(ctx, clone, client.RawPatch(types.MergePatchType, []byte(body))); err != nil {
 				klog.ErrorS(err, "update sandbox annotation[alibabacloud.com/enable-vk-delete-instance] failed", "sandbox", klog.KObj(box))
 				return err
 			}
@@ -504,7 +533,9 @@ func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFun
 		return nil
 	}
 
-	err = r.Delete(ctx, pod)
+	err = r.TraceOperationIgnoreNotFound(ctx, AcsDeletePod, pod, func() error {
+		return r.Delete(ctx, pod)
+	})
 	if err != nil && !errors.IsNotFound(err) {
 		klog.ErrorS(err, "delete pod failed", "sandbox", klog.KObj(box))
 		return err
@@ -527,7 +558,9 @@ func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox,
 		utils.InjectResumedPod(box, pod)
 	}
 	ScaleExpectation.ExpectScale(GetControllerKey(box), expectations.Create, box.Name)
-	err = r.Create(ctx, pod)
+	err = r.TraceOperation(ctx, AcsCreatePod, pod, func() error {
+		return r.Create(ctx, pod)
+	})
 	if err != nil {
 		ScaleExpectation.ObserveScale(GetControllerKey(box), expectations.Create, box.Name)
 		klog.ErrorS(err, "create pod failed", "sandbox", klog.KObj(box))
@@ -586,7 +619,9 @@ func (r *acsControl) resumeAcsPod(ctx context.Context, pod *corev1.Pod) error {
 	}
 	patchBody := fmt.Sprintf(`{"metadata":{"annotations":{"%s":null}},"status":%s}`, utils.PodAnnotationPodRecreating, utils.DumpJson(conditions))
 	rcvObject := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: pod.Namespace, Name: pod.Name}}
-	err := r.Status().Patch(ctx, rcvObject, client.RawPatch(types.StrategicMergePatchType, []byte(patchBody)))
+	err := r.TraceOperation(ctx, AcsResumePod, pod, func() error {
+		return r.Status().Patch(ctx, rcvObject, client.RawPatch(types.StrategicMergePatchType, []byte(patchBody)))
+	})
 	if err != nil {
 		klog.ErrorS(err, "resume and patch pod failed", "pod", klog.KObj(pod))
 		return err
@@ -689,7 +724,9 @@ func (r *acsControl) performRecreateUpgrade(ctx context.Context, args EnsureFunc
 		}
 		// Delete pod
 		ScaleExpectation.ExpectScale(GetControllerKey(box), expectations.Delete, box.Name)
-		if err := r.Delete(ctx, pod); err != nil {
+		if err := r.TraceOperationIgnoreNotFound(ctx, AcsDeletePod, pod, func() error {
+			return r.Delete(ctx, pod)
+		}); err != nil {
 			ScaleExpectation.ObserveScale(GetControllerKey(box), expectations.Delete, box.Name)
 			if !errors.IsNotFound(err) {
 				klog.ErrorS(err, "Failed to delete pod for upgrade", "sandbox", klog.KObj(box))
@@ -756,7 +793,9 @@ func (r *acsControl) performRecreateUpgrade(ctx context.Context, args EnsureFunc
 	}
 
 	// Step 4: Perform post-recreate-upgrade initialization (re-init runtime, re-mount CSI).
-	if err := r.initializer.Initialize(ctx, box, newStatus); err != nil {
+	if err := r.TraceOperation(ctx, AcsAgentRuntimeInit, box, func() error {
+		return r.initializer.Initialize(ctx, box, newStatus)
+	}); err != nil {
 		klog.ErrorS(err, "post-upgrade initialization failed", "sandbox", klog.KObj(box))
 		r.recorder.Event(box, corev1.EventTypeWarning, string(agentsv1alpha1.RuntimeInitialized),
 			fmt.Sprintf("Failed to perform post-upgrade initialization: %v", err))

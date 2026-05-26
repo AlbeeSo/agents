@@ -32,6 +32,9 @@ const (
 	BypassSandboxGate featuregate.Feature = "BypassSandbox"
 	// FastResumingGate enable fast resuming mode.
 	FastResumingGate featuregate.Feature = "FastResuming"
+	// SandboxTraceLogGate enables writing OTel-style trace logs of sandbox controller
+	// operations to a local file (default: /var/log/tracing/trace.log).
+	SandboxTraceLogGate featuregate.Feature = "SandboxTraceLog"
 )
 
 func init() {
@@ -40,6 +43,8 @@ func init() {
 	defaultFeatureGates[BypassSandboxGate] = featuregate.FeatureSpec{Default: true, PreRelease: featuregate.Alpha}
 	// 新算力发布：默认将快速休眠唤醒设置为真
 	defaultFeatureGates[FastResumingGate] = featuregate.FeatureSpec{Default: true, PreRelease: featuregate.Alpha}
+	// 默认关闭 sandbox trace 日志文件输出，避免在非 ACS 环境下因目录权限问题导致初始化报错。
+	defaultFeatureGates[SandboxTraceLogGate] = featuregate.FeatureSpec{Default: false, PreRelease: featuregate.Alpha}
 }
 
 func init() {
