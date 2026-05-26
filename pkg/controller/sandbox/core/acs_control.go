@@ -565,8 +565,7 @@ func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agen
 
 	// inner code using the controller to inject csi containers
 	// fetch the configmap and parse the configuration based on the controller runtime
-	podTemplate := &pod.Spec
-	injectErr := sidecarutils.InjectPodTemplateCSIAndRuntimeUsingCache(ctx, box, podTemplate, cli)
+	injectErr := sidecarutils.InjectSandboxRuntimesUsingCache(ctx, box, pod, cli)
 	if injectErr != nil {
 		klog.ErrorS(injectErr, "failed to inject pod template with csi sidecar or runtime sidecar", "sandbox", klog.KObj(box))
 		return nil, injectErr

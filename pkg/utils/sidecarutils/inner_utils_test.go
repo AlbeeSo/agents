@@ -8,18 +8,20 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/utils"
+	trafficproxy "github.com/openkruise/agents/pkg/utils/sidecarutils/traffic-proxy"
 )
 
-func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
+func TestInjectSandboxRuntimesUsingCache(t *testing.T) {
 	tests := []struct {
 		name                   string
 		sandbox                *agentsv1alpha1.Sandbox
-		podSpecTemplate        *corev1.PodSpec
+		pod                    *corev1.Pod
 		configMap              *corev1.ConfigMap
 		expectError            bool
 		errorContains          string
@@ -36,11 +38,11 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					Namespace: "default",
 				},
 			},
-			podSpecTemplate: &corev1.PodSpec{
+			pod: &corev1.Pod{Spec: corev1.PodSpec{
 				Containers: []corev1.Container{
 					{Name: "main", Image: "nginx"},
 				},
-			},
+			}},
 			configMap:            nil,
 			expectError:          false,
 			expectInitContainers: 0,
@@ -60,11 +62,11 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					},
 				},
 			},
-			podSpecTemplate: &corev1.PodSpec{
+			pod: &corev1.Pod{Spec: corev1.PodSpec{
 				Containers: []corev1.Container{
 					{Name: "main", Image: "nginx"},
 				},
-			},
+			}},
 			configMap:            nil, // configmap not found
 			expectError:          false,
 			expectInitContainers: 0, // no injection
@@ -83,18 +85,18 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					},
 				},
 			},
-			podSpecTemplate: &corev1.PodSpec{
+			pod: &corev1.Pod{Spec: corev1.PodSpec{
 				Containers: []corev1.Container{
 					{Name: "main", Image: "nginx"},
 				},
-			},
+			}},
 			configMap:            nil,
 			expectError:          false, // NotFound error returns nil
 			expectInitContainers: 0,
 			expectContainers:     1,
 		},
 		{
-			name: "configmap exists with empty data - no injection",
+			name: "configmap exists with empty data - returns error",
 			sandbox: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-sandbox",
@@ -106,11 +108,11 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					},
 				},
 			},
-			podSpecTemplate: &corev1.PodSpec{
+			pod: &corev1.Pod{Spec: corev1.PodSpec{
 				Containers: []corev1.Container{
 					{Name: "main", Image: "nginx"},
 				},
-			},
+			}},
 			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
@@ -118,9 +120,10 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 				},
 				Data: map[string]string{}, // empty data
 			},
-			expectError:          false,
-			expectInitContainers: 0, // no config means no sidecars added
-			expectContainers:     1,
+			// runtime declared in spec but operator did not provide a template:
+			// treated as misconfiguration and surfaced as an error.
+			expectError:   true,
+			errorContains: "injection template agent-runtime not found",
 		},
 		{
 			name: "runtime injection from configmap",
@@ -135,11 +138,11 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					},
 				},
 			},
-			podSpecTemplate: &corev1.PodSpec{
+			pod: &corev1.Pod{Spec: corev1.PodSpec{
 				Containers: []corev1.Container{
 					{Name: "main", Image: "nginx"},
 				},
-			},
+			}},
 			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
@@ -175,11 +178,11 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					},
 				},
 			},
-			podSpecTemplate: &corev1.PodSpec{
+			pod: &corev1.Pod{Spec: corev1.PodSpec{
 				Containers: []corev1.Container{
 					{Name: "main", Image: "nginx"},
 				},
-			},
+			}},
 			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
@@ -215,11 +218,11 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					},
 				},
 			},
-			podSpecTemplate: &corev1.PodSpec{
+			pod: &corev1.Pod{Spec: corev1.PodSpec{
 				Containers: []corev1.Container{
 					{Name: "main", Image: "nginx"},
 				},
-			},
+			}},
 			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
@@ -264,14 +267,14 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					},
 				},
 			},
-			podSpecTemplate: &corev1.PodSpec{
+			pod: &corev1.Pod{Spec: corev1.PodSpec{
 				InitContainers: []corev1.Container{
 					{Name: "runtime-sidecar", Image: "existing:v1"}, // already exists
 				},
 				Containers: []corev1.Container{
 					{Name: "main", Image: "nginx"},
 				},
-			},
+			}},
 			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
@@ -307,14 +310,14 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 					},
 				},
 			},
-			podSpecTemplate: &corev1.PodSpec{
+			pod: &corev1.Pod{Spec: corev1.PodSpec{
 				InitContainers: []corev1.Container{
 					{Name: "csi-sidecar", Image: "existing:v1"}, // already exists in InitContainers
 				},
 				Containers: []corev1.Container{
 					{Name: "main", Image: "nginx"},
 				},
-			},
+			}},
 			configMap: &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      SandboxInjectionConfigName,
@@ -358,7 +361,7 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 				Build()
 
 			// Call the function
-			err := InjectPodTemplateCSIAndRuntimeUsingCache(ctx, tt.sandbox, tt.podSpecTemplate, fakeClient)
+			err := InjectSandboxRuntimesUsingCache(ctx, tt.sandbox, tt.pod, fakeClient)
 
 			// Verify error
 			if tt.expectError {
@@ -375,17 +378,17 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 			}
 
 			// Verify InitContainers count
-			if len(tt.podSpecTemplate.InitContainers) != tt.expectInitContainers {
-				t.Errorf("expected %d InitContainers, got %d", tt.expectInitContainers, len(tt.podSpecTemplate.InitContainers))
+			if len(tt.pod.Spec.InitContainers) != tt.expectInitContainers {
+				t.Errorf("expected %d InitContainers, got %d", tt.expectInitContainers, len(tt.pod.Spec.InitContainers))
 			}
 
 			// Verify Containers count
-			if len(tt.podSpecTemplate.Containers) != tt.expectContainers {
-				t.Errorf("expected %d Containers, got %d", tt.expectContainers, len(tt.podSpecTemplate.Containers))
+			if len(tt.pod.Spec.Containers) != tt.expectContainers {
+				t.Errorf("expected %d Containers, got %d", tt.expectContainers, len(tt.pod.Spec.Containers))
 			}
 
 			// Verify main container
-			for _, container := range tt.podSpecTemplate.Containers {
+			for _, container := range tt.pod.Spec.Containers {
 				if container.Name == "main" {
 					if tt.expectMainEnvCount > 0 && len(container.Env) != tt.expectMainEnvCount {
 						t.Errorf("expected %d env vars in main container, got %d", tt.expectMainEnvCount, len(container.Env))
@@ -394,6 +397,225 @@ func TestInjectPodTemplateCSIAndRuntimeUsingCache(t *testing.T) {
 						t.Errorf("expected %d volume mounts in main container, got %d", tt.expectMainVolumeMounts, len(container.VolumeMounts))
 					}
 					break
+				}
+			}
+		})
+	}
+}
+
+func TestShouldInjectRuntimes(t *testing.T) {
+	tests := []struct {
+		name    string
+		sandbox *agentsv1alpha1.Sandbox
+		pod     *corev1.Pod
+		expect  bool
+	}{
+		{
+			name: "no runtimes and no annotation",
+			sandbox: &agentsv1alpha1.Sandbox{
+				Spec: agentsv1alpha1.SandboxSpec{},
+			},
+			pod:    &corev1.Pod{},
+			expect: false,
+		},
+		{
+			name: "has runtimes",
+			sandbox: &agentsv1alpha1.Sandbox{
+				Spec: agentsv1alpha1.SandboxSpec{
+					Runtimes: []agentsv1alpha1.RuntimeConfig{
+						{Name: agentsv1alpha1.RuntimeConfigForInjectAgentRuntime},
+					},
+				},
+			},
+			pod:    &corev1.Pod{},
+			expect: true,
+		},
+		{
+			name: "no runtimes but has traffic proxy annotation",
+			sandbox: &agentsv1alpha1.Sandbox{
+				Spec: agentsv1alpha1.SandboxSpec{},
+			},
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						trafficproxy.AnnotationTrafficProxy: trafficproxy.ModeEnhancedTrafficPolicy,
+					},
+				},
+			},
+			expect: true,
+		},
+		{
+			name: "no runtimes with unrelated annotation value",
+			sandbox: &agentsv1alpha1.Sandbox{
+				Spec: agentsv1alpha1.SandboxSpec{},
+			},
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						trafficproxy.AnnotationTrafficProxy: "some-other-mode",
+					},
+				},
+			},
+			expect: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := shouldInjectRuntimes(tt.sandbox, tt.pod)
+			if got != tt.expect {
+				t.Errorf("shouldInjectRuntimes() = %v, want %v", got, tt.expect)
+			}
+		})
+	}
+}
+
+func TestTrafficProxyAnnotationTriggersInjection(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name             string
+		sandbox          *agentsv1alpha1.Sandbox
+		pod              *corev1.Pod
+		configData       map[string]string
+		expectContainers int
+		expectLabels     map[string]string
+	}{
+		{
+			name: "annotation triggers traffic proxy injection without runtimes spec",
+			sandbox: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{},
+			},
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						trafficproxy.AnnotationTrafficProxy: trafficproxy.ModeEnhancedTrafficPolicy,
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{Name: "main", Image: "nginx"},
+					},
+				},
+			},
+			configData: map[string]string{
+				KEY_TRAFFIC_PROXY_INJECTION_CONFIG: `{
+					"mainContainer": {},
+					"csiSidecar": [],
+					"volume": [],
+					"initContainers": [],
+					"containers": [{"name": "traffic-proxy", "image": "proxy:v1"}],
+					"labels": {"traffic-proxy": "enabled"},
+					"annotations": {}
+				}`,
+			},
+			expectContainers: 2,
+			expectLabels:     map[string]string{"traffic-proxy": "enabled"},
+		},
+		{
+			name: "annotation combined with explicit runtimes",
+			sandbox: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					Runtimes: []agentsv1alpha1.RuntimeConfig{
+						{Name: agentsv1alpha1.RuntimeConfigForInjectAgentRuntime},
+					},
+				},
+			},
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						trafficproxy.AnnotationTrafficProxy: trafficproxy.ModeEnhancedTrafficPolicy,
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{Name: "main", Image: "nginx"},
+					},
+				},
+			},
+			configData: map[string]string{
+				KEY_RUNTIME_INJECTION_CONFIG: `{
+					"mainContainer": {
+						"name": "",
+						"env": [{"name": "RUNTIME", "value": "enabled"}],
+						"volumeMounts": []
+					},
+					"csiSidecar": [{"name": "runtime-sidecar", "image": "runtime:v1"}],
+					"volume": []
+				}`,
+				KEY_TRAFFIC_PROXY_INJECTION_CONFIG: `{
+					"mainContainer": {},
+					"csiSidecar": [],
+					"volume": [],
+					"initContainers": [],
+					"containers": [{"name": "traffic-proxy", "image": "proxy:v1"}],
+					"labels": {},
+					"annotations": {}
+				}`,
+			},
+			expectContainers: 2, // main + traffic-proxy
+		},
+		{
+			name: "no injection when annotation value does not match",
+			sandbox: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-sandbox",
+					Namespace: "default",
+				},
+				Spec: agentsv1alpha1.SandboxSpec{},
+			},
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						trafficproxy.AnnotationTrafficProxy: "other-mode",
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{Name: "main", Image: "nginx"},
+					},
+				},
+			},
+			configData:       nil,
+			expectContainers: 1, // only main, no injection
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var objs []client.Object
+			if tt.configData != nil {
+				cm := &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      SandboxInjectionConfigName,
+						Namespace: utils.DefaultSandboxDeployNamespace,
+					},
+					Data: tt.configData,
+				}
+				objs = append(objs, cm)
+			}
+			fakeClient := fake.NewClientBuilder().WithObjects(objs...).Build()
+
+			err := InjectSandboxRuntimesUsingCache(ctx, tt.sandbox, tt.pod, fakeClient)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if len(tt.pod.Spec.Containers) != tt.expectContainers {
+				t.Errorf("expected %d containers, got %d", tt.expectContainers, len(tt.pod.Spec.Containers))
+			}
+
+			for k, v := range tt.expectLabels {
+				if tt.pod.Labels[k] != v {
+					t.Errorf("expected label %s=%s, got %s", k, v, tt.pod.Labels[k])
 				}
 			}
 		})
