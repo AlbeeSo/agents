@@ -47,7 +47,6 @@ import (
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/features"
-	"github.com/openkruise/agents/pkg/trace"
 	"github.com/openkruise/agents/pkg/utils"
 	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	corev1 "k8s.io/api/core/v1"
@@ -58,6 +57,11 @@ import (
 
 // --- Trace file output configuration ---
 // 由于项目有私有仓库依赖，go get gopkg.in/natefinch/lumberjack.v2 无法正常拉取。
+
+// Phase represents a trace operation phase identifier.
+// Each phase corresponds to a specific lifecycle operation in the controller.
+type Phase string
+
 // Qoder给出的替代方案是自实现一个零依赖的轻量 rotatingWriter来轮转日志文件：
 const (
 	// defaultTraceLogFile is the default path for the trace log file.
@@ -319,7 +323,7 @@ func extractPodInfo(obj interface{}) (podUID, instanceID string, podCreationTime
 // --- 核心埋点函数 ---
 
 // traceLog 构造并输出符合 OTel 风格的日志
-func traceLog(ctx context.Context, phase trace.Phase, startTime time.Time, success bool, errCode string, obj interface{}) {
+func traceLog(ctx context.Context, phase Phase, startTime time.Time, success bool, errCode string, obj interface{}) {
 	now := time.Now().UTC()
 
 	// 1. 提取对象信息
@@ -387,9 +391,12 @@ func traceLog(ctx context.Context, phase trace.Phase, startTime time.Time, succe
 //	err := tracing.TraceOperation(ctx, AcsCreatePod, pod, func() error {
 //	    return r.Create(ctx, pod)
 //	})
-func TraceOperation(ctx context.Context, phase trace.Phase, obj interface{}, op func() error) error {
+func TraceOperation(ctx context.Context, phase Phase, obj interface{}, op func() error) error {
 	startTime := time.Now()
 	err := op()
+	if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxTraceLogGate) {
+		return err
+	}
 
 	success := err == nil
 	errCode := classifyError(err)
@@ -400,9 +407,12 @@ func TraceOperation(ctx context.Context, phase trace.Phase, obj interface{}, op 
 
 // TraceOperationIgnoreNotFound is like TraceOperation but treats NotFound as success.
 // Use this for Delete operations where NotFound is an acceptable outcome.
-func TraceOperationIgnoreNotFound(ctx context.Context, phase trace.Phase, obj interface{}, op func() error) error {
+func TraceOperationIgnoreNotFound(ctx context.Context, phase Phase, obj interface{}, op func() error) error {
 	startTime := time.Now()
 	err := op()
+	if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxTraceLogGate) {
+		return err
+	}
 
 	success := err == nil || errors.IsNotFound(err)
 	errCode := ""

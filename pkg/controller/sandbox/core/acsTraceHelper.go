@@ -19,7 +19,6 @@ package core
 import (
 	"context"
 
-	"github.com/openkruise/agents/pkg/trace"
 	"github.com/openkruise/agents/pkg/utils/tracing"
 )
 
@@ -29,12 +28,12 @@ import (
 
 // TraceOperation 通用的操作追踪装饰器，委托给 tracing 包。
 // 用法: r.TraceOperation(ctx, AcsCreatePod, pod, func() error { return r.Create(ctx, pod) })
-func (r *acsControl) TraceOperation(ctx context.Context, phase trace.Phase, obj interface{}, operation func() error) error {
+func (r *acsControl) TraceOperation(ctx context.Context, phase tracing.Phase, obj interface{}, operation func() error) error {
 	return tracing.TraceOperation(ctx, phase, obj, operation)
 }
 
 // TraceOperationIgnoreNotFound 包装一个操作并记录 trace，将 NotFound 视为成功。
 // 用于 Delete 操作场景下，资源已不存在是可接受的结果。
-func (r *acsControl) TraceOperationIgnoreNotFound(ctx context.Context, phase trace.Phase, obj interface{}, operation func() error) error {
+func (r *acsControl) TraceOperationIgnoreNotFound(ctx context.Context, phase tracing.Phase, obj interface{}, operation func() error) error {
 	return tracing.TraceOperationIgnoreNotFound(ctx, phase, obj, operation)
 }

@@ -21,26 +21,26 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
-	"github.com/openkruise/agents/pkg/trace"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/configuration"
 	"github.com/openkruise/agents/pkg/utils/expectations"
 	"github.com/openkruise/agents/pkg/utils/inplaceupdate"
+	"github.com/openkruise/agents/pkg/utils/tracing"
 )
 
 // 定义ACS控制器的操作阶段
 const (
 	// Patch操作（统一一个 Phase，不再按业务子类型细分）
-	AcsPatch trace.Phase = "ACS-Patch"
+	AcsPatch tracing.Phase = "ACS-Patch"
 
 	// Pod操作
-	AcsCreatePod trace.Phase = "ACS-Create-Pod"
-	AcsDeletePod trace.Phase = "ACS-Delete-Pod"
-	AcsPausePod  trace.Phase = "ACS-Pause-Pod"
-	AcsResumePod trace.Phase = "ACS-Resume-Pod"
+	AcsCreatePod tracing.Phase = "ACS-Create-Pod"
+	AcsDeletePod tracing.Phase = "ACS-Delete-Pod"
+	AcsPausePod  tracing.Phase = "ACS-Pause-Pod"
+	AcsResumePod tracing.Phase = "ACS-Resume-Pod"
 
 	// 初始化操作（agent runtime 初始化，post-resume 与 post-upgrade 共用）
-	AcsAgentRuntimeInit trace.Phase = "ACS-Agent-Runtime-Init"
+	AcsAgentRuntimeInit tracing.Phase = "ACS-Agent-Runtime-Init"
 )
 
 const (
