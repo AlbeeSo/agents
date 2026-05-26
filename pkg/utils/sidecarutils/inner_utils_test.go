@@ -14,6 +14,7 @@ import (
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/utils"
+	trafficproxy "github.com/openkruise/agents/pkg/utils/sidecarutils/traffic-proxy"
 )
 
 func TestInjectSandboxRuntimesUsingCache(t *testing.T) {
@@ -95,7 +96,7 @@ func TestInjectSandboxRuntimesUsingCache(t *testing.T) {
 			expectContainers:     1,
 		},
 		{
-			name: "configmap exists with empty data - no injection",
+			name: "configmap exists with empty data - returns error",
 			sandbox: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-sandbox",
@@ -119,9 +120,10 @@ func TestInjectSandboxRuntimesUsingCache(t *testing.T) {
 				},
 				Data: map[string]string{}, // empty data
 			},
-			expectError:          false,
-			expectInitContainers: 0, // no config means no sidecars added
-			expectContainers:     1,
+			// runtime declared in spec but operator did not provide a template:
+			// treated as misconfiguration and surfaced as an error.
+			expectError:   true,
+			errorContains: "injection template agent-runtime not found",
 		},
 		{
 			name: "runtime injection from configmap",
@@ -436,7 +438,7 @@ func TestShouldInjectRuntimes(t *testing.T) {
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					Annotations: map[string]string{
-						annotationTrafficProxy: modeEnhancedTrafficPolicy,
+						trafficproxy.AnnotationTrafficProxy: trafficproxy.ModeEnhancedTrafficPolicy,
 					},
 				},
 			},
@@ -450,7 +452,7 @@ func TestShouldInjectRuntimes(t *testing.T) {
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					Annotations: map[string]string{
-						annotationTrafficProxy: "some-other-mode",
+						trafficproxy.AnnotationTrafficProxy: "some-other-mode",
 					},
 				},
 			},
@@ -491,7 +493,7 @@ func TestTrafficProxyAnnotationTriggersInjection(t *testing.T) {
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					Annotations: map[string]string{
-						annotationTrafficProxy: modeEnhancedTrafficPolicy,
+						trafficproxy.AnnotationTrafficProxy: trafficproxy.ModeEnhancedTrafficPolicy,
 					},
 				},
 				Spec: corev1.PodSpec{
@@ -530,7 +532,7 @@ func TestTrafficProxyAnnotationTriggersInjection(t *testing.T) {
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					Annotations: map[string]string{
-						annotationTrafficProxy: modeEnhancedTrafficPolicy,
+						trafficproxy.AnnotationTrafficProxy: trafficproxy.ModeEnhancedTrafficPolicy,
 					},
 				},
 				Spec: corev1.PodSpec{
@@ -573,7 +575,7 @@ func TestTrafficProxyAnnotationTriggersInjection(t *testing.T) {
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					Annotations: map[string]string{
-						annotationTrafficProxy: "other-mode",
+						trafficproxy.AnnotationTrafficProxy: "other-mode",
 					},
 				},
 				Spec: corev1.PodSpec{
