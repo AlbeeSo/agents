@@ -252,7 +252,7 @@ func (r *acsControl) deletePodAndReserveInstance(ctx context.Context, pod *corev
 		pod = clone
 	}
 	// 删除 Pod
-	err := r.TraceOperationIgnoreNotFound(ctx, AcsDeletePod, pod, func() error {
+	err := r.TraceOperationTreatNotFoundAsSuccess(ctx, AcsDeletePod, pod, func() error {
 		return r.Delete(ctx, pod)
 	})
 	if err != nil && !errors.IsNotFound(err) {
@@ -533,7 +533,7 @@ func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFun
 		return nil
 	}
 
-	err = r.TraceOperationIgnoreNotFound(ctx, AcsDeletePod, pod, func() error {
+	err = r.TraceOperationTreatNotFoundAsSuccess(ctx, AcsDeletePod, pod, func() error {
 		return r.Delete(ctx, pod)
 	})
 	if err != nil && !errors.IsNotFound(err) {
@@ -724,7 +724,7 @@ func (r *acsControl) performRecreateUpgrade(ctx context.Context, args EnsureFunc
 		}
 		// Delete pod
 		ScaleExpectation.ExpectScale(GetControllerKey(box), expectations.Delete, box.Name)
-		if err := r.TraceOperationIgnoreNotFound(ctx, AcsDeletePod, pod, func() error {
+		if err := r.TraceOperationTreatNotFoundAsSuccess(ctx, AcsDeletePod, pod, func() error {
 			return r.Delete(ctx, pod)
 		}); err != nil {
 			ScaleExpectation.ObserveScale(GetControllerKey(box), expectations.Delete, box.Name)

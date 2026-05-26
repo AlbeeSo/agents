@@ -98,7 +98,7 @@ func (r *acsControl) normalPausing(ctx context.Context, args EnsureFuncArgs) err
 			return nil
 		}
 		// 删除 Pod
-		err = r.TraceOperationIgnoreNotFound(ctx, AcsDeletePod, pod, func() error {
+		err = r.TraceOperationTreatNotFoundAsSuccess(ctx, AcsDeletePod, pod, func() error {
 			return r.Delete(ctx, pod, &client.DeleteOptions{GracePeriodSeconds: pointer.Int64(30)})
 		})
 		if err != nil && !errors.IsNotFound(err) {

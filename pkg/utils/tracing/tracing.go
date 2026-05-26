@@ -56,29 +56,26 @@ import (
 )
 
 // --- Trace file output configuration ---
-// 由于项目有私有仓库依赖，go get gopkg.in/natefinch/lumberjack.v2 无法正常拉取。
 
 // Phase represents a trace operation phase identifier.
 // Each phase corresponds to a specific lifecycle operation in the controller.
 type Phase string
 
-// Qoder给出的替代方案是自实现一个零依赖的轻量 rotatingWriter来轮转日志文件：
 const (
 	// defaultTraceLogFile is the default path for the trace log file.
 	// Override via environment variable SANDBOX_TRACE_LOG_FILE.
 	defaultTraceLogFile = "/var/log/tracing/trace.log"
 
 	// defaultModuleName is the default value written to the entry.module field.
-	// Callers can override at startup via SetModuleName.
 	defaultModuleName = "sandbox-controller"
 
-	// defaultMaxSizeMB is the default max file size (in MB) before rotation.
+	// defaultMaxSizeMB is the default max file size (in MB) before truncation.
 	// Override via environment variable SANDBOX_TRACE_MAX_SIZE_MB.
-	defaultMaxSizeMB = 100
+	defaultMaxSizeMB = 500
 
-	// defaultMaxBackups is the default number of rotated backup files to keep.
-	// Override via environment variable SANDBOX_TRACE_MAX_BACKUPS.
-	defaultMaxBackups = 3
+	// maxErrorCodeLen is the maximum number of characters kept in the errorCode field
+	// to avoid leaking sensitive information (IP, token) or bloating JSON logs.
+	maxErrorCodeLen = 256
 )
 
 var (
@@ -87,25 +84,15 @@ var (
 	// 由标准库统一处理高并发下的串行写入，避免自实现锁带来的性能与正确性风险。
 	traceLogger *log.Logger
 
-	// moduleName is written to the "module" field of each emitted trace entry.
-	// It can be overridden once at process startup via SetModuleName.
-	moduleName = defaultModuleName
+	// clusterID 在 init 时缓存，避免热路径中每次调用 os.Getenv。
+	clusterID string
 )
-
-// SetModuleName overrides the module name written to trace entries.
-// Intended to be called once at process startup before any trace activity.
-// If never called, the module field defaults to "sandbox-controller".
-func SetModuleName(name string) {
-	if name == "" {
-		return
-	}
-	moduleName = name
-}
 
 // 包初始化时主动调用一次 initTraceFile，避免每次写日志都判断/触发懒加载。
 // 仅在 SandboxTraceLogGate 开启时才初始化 trace 日志文件；未开启时 traceLogger 保持 nil，
 // writeTraceToFile 会直接返回，避免在非 ACS 环境下创建 /var/log/tracing/ 失败。
 func init() {
+	clusterID = os.Getenv("CLUSTER_ID")
 	if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxTraceLogGate) {
 		return
 	}
@@ -132,36 +119,30 @@ func initTraceFile() {
 			fmt.Fprintf(os.Stderr, "[tracing] failed to create trace log dir %s: %v\n", dir, err)
 			return
 		}
-		rw := &rotatingWriter{
-			path:       path,
-			maxSize:    getEnvInt("SANDBOX_TRACE_MAX_SIZE_MB", defaultMaxSizeMB) * 1024 * 1024,
-			maxBackups: int(getEnvInt("SANDBOX_TRACE_MAX_BACKUPS", defaultMaxBackups)),
+		rw := &truncatingWriter{
+			path:    path,
+			maxSize: getEnvInt64("SANDBOX_TRACE_MAX_SIZE_MB", defaultMaxSizeMB) * 1024 * 1024,
 		}
 		if err := rw.openFile(); err != nil {
 			fmt.Fprintf(os.Stderr, "[tracing] failed to open trace log file %s: %v\n", path, err)
 			return
 		}
-		// log.New + Output 是标准库内置的并发安全文件写入实现，
-		// 单条 Output 调用对底层 io.Writer 的写入受互斥锁保护，可直接用于高并发场景。
-		// rotatingWriter.Write 在 log.Logger 的互斥锁保护下被调用，因此自身无需额外加锁。
 		traceLogger = log.New(rw, "", 0)
 	})
 }
 
-// --- rotatingWriter: 自实现的轻量日志轮转 io.Writer ---
-
-// rotatingWriter implements io.Writer with size-based file rotation.
+// truncatingWriter implements io.Writer with size-based truncation.
+// When the file exceeds maxSize, it is truncated and writing restarts from the beginning.
 // It is designed to be used as the underlying writer of a *log.Logger,
 // whose internal mutex guarantees that Write is never called concurrently.
-type rotatingWriter struct {
-	path       string
-	maxSize    int64 // max file size in bytes
-	maxBackups int   // number of old files to keep
-	file       *os.File
-	size       int64
+type truncatingWriter struct {
+	path    string
+	maxSize int64 // max file size in bytes
+	file    *os.File
+	size    int64
 }
 
-func (w *rotatingWriter) openFile() error {
+func (w *truncatingWriter) openFile() error {
 	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		return err
@@ -177,11 +158,10 @@ func (w *rotatingWriter) openFile() error {
 }
 
 // Write implements io.Writer. Called under log.Logger's mutex, so no extra lock needed.
-func (w *rotatingWriter) Write(p []byte) (n int, err error) {
+func (w *truncatingWriter) Write(p []byte) (n int, err error) {
 	if w.size+int64(len(p)) > w.maxSize {
-		if err := w.rotate(); err != nil {
-			// rotation failed; continue writing to current file to avoid data loss
-			fmt.Fprintf(os.Stderr, "[tracing] rotate failed: %v\n", err)
+		if err := w.truncate(); err != nil {
+			fmt.Fprintf(os.Stderr, "[tracing] truncate failed: %v\n", err)
 		}
 	}
 	n, err = w.file.Write(p)
@@ -189,42 +169,29 @@ func (w *rotatingWriter) Write(p []byte) (n int, err error) {
 	return n, err
 }
 
-func (w *rotatingWriter) rotate() error {
-	if w.file != nil {
-		w.file.Close()
+func (w *truncatingWriter) truncate() error {
+	if err := w.file.Truncate(0); err != nil {
+		return err
 	}
-
-	// Remove the oldest backup if it exceeds maxBackups
-	oldest := fmt.Sprintf("%s.%d", w.path, w.maxBackups)
-	_ = os.Remove(oldest)
-
-	// Shift existing backups: .2 -> .3, .1 -> .2, ...
-	for i := w.maxBackups - 1; i >= 1; i-- {
-		src := fmt.Sprintf("%s.%d", w.path, i)
-		dst := fmt.Sprintf("%s.%d", w.path, i+1)
-		_ = os.Rename(src, dst)
+	if _, err := w.file.Seek(0, 0); err != nil {
+		return err
 	}
-
-	// Rename current file to .1
-	_ = os.Rename(w.path, fmt.Sprintf("%s.1", w.path))
-
-	// Open a fresh file
-	return w.openFile()
+	w.size = 0
+	return nil
 }
 
-// getEnvInt reads an integer from the named environment variable,
+var _ io.Writer = (*truncatingWriter)(nil)
+
+// getEnvInt64 reads an integer from the named environment variable,
 // returning defaultVal if unset or unparseable.
-func getEnvInt(key string, defaultVal int) int64 {
+func getEnvInt64(key string, defaultVal int64) int64 {
 	if v := os.Getenv(key); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
 			return n
 		}
 	}
-	return int64(defaultVal)
+	return defaultVal
 }
-
-// Ensure rotatingWriter implements io.Writer at compile time.
-var _ io.Writer = (*rotatingWriter)(nil)
 
 // writeTraceToFile appends a JSON line to the trace log file.
 // 借助 log.Logger 提供的内置并发安全写入，无需显式加锁。
@@ -271,12 +238,6 @@ func generateSpanID() string {
 	return hex.EncodeToString(b)
 }
 
-// classifyError classifies Kubernetes API errors into structured error codes.
-// Exposed so callers building their own spans can reuse the same classification.
-func ClassifyError(err error) string {
-	return classifyError(err)
-}
-
 func classifyError(err error) string {
 	if err == nil {
 		return ""
@@ -293,7 +254,11 @@ func classifyError(err error) string {
 	if errors.IsAlreadyExists(err) {
 		return "AlreadyExists"
 	}
-	return err.Error()
+	s := err.Error()
+	if len(s) > maxErrorCodeLen {
+		s = s[:maxErrorCodeLen]
+	}
+	return s
 }
 
 // extractPodInfo extracts UID, InstanceID and CreationTime from a Pod or Sandbox object.
@@ -349,7 +314,7 @@ func traceLog(ctx context.Context, phase Phase, startTime time.Time, success boo
 		Kind:    "INTERNAL",
 		Attributes: traceAttributes{
 			K8sResourceUUID:       podUID,
-			K8sClusterID:          os.Getenv("CLUSTER_ID"),
+			K8sClusterID:          clusterID,
 			K8sResourceID:         instanceID, // ACS 实例ID
 			K8sLifecycleOperation: string(phase),
 		},
@@ -359,7 +324,7 @@ func traceLog(ctx context.Context, phase Phase, startTime time.Time, success boo
 	}
 
 	entry.CostTime = now.Sub(startTime).Milliseconds()
-	entry.Module = moduleName
+	entry.Module = defaultModuleName
 
 	if !podCreationTime.IsZero() {
 		entry.PodCreationTime = podCreationTime.UTC().Format(time.RFC3339)
@@ -372,7 +337,11 @@ func traceLog(ctx context.Context, phase Phase, startTime time.Time, success boo
 
 	// 5. 序列化并输出
 	logger := logf.FromContext(ctx).WithValues("method", "TraceLog")
-	j, _ := json.Marshal(entry)
+	j, err := json.Marshal(entry)
+	if err != nil {
+		logger.Error(err, "failed to marshal trace entry")
+		return
+	}
 
 	// 使用统一标记，方便日志系统采集和过滤
 	logger.WithValues("traceInfo", string(j)).Info("___acs_trace_log___")
@@ -405,9 +374,10 @@ func TraceOperation(ctx context.Context, phase Phase, obj interface{}, op func()
 	return err
 }
 
-// TraceOperationIgnoreNotFound is like TraceOperation but treats NotFound as success.
+// TraceOperationTreatNotFoundAsSuccess is like TraceOperation but treats NotFound as success in trace logging.
+// The original error (including NotFound) is still returned to the caller for further handling.
 // Use this for Delete operations where NotFound is an acceptable outcome.
-func TraceOperationIgnoreNotFound(ctx context.Context, phase Phase, obj interface{}, op func() error) error {
+func TraceOperationTreatNotFoundAsSuccess(ctx context.Context, phase Phase, obj interface{}, op func() error) error {
 	startTime := time.Now()
 	err := op()
 	if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxTraceLogGate) {
