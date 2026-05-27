@@ -20,7 +20,7 @@ limitations under the License.
 //
 // Typical usage:
 //
-//	err := tracing.TraceOperation(ctx, AcsCreatePod, pod, func() error {
+//	err := tracing.TraceOperation(ctx, "sandbox-controller", AcsCreatePod, pod, func() error {
 //	    return r.Create(ctx, pod)
 //	})
 //
@@ -68,9 +68,6 @@ const (
 	// defaultTraceLogFile is the default path for the trace log file.
 	// Override via environment variable SANDBOX_TRACE_LOG_FILE.
 	defaultTraceLogFile = "/var/log/tracing/trace.log"
-
-	// defaultModuleName is the default value written to the entry.module field.
-	defaultModuleName = "sandbox-controller"
 
 	// defaultMaxSizeMB is the default max file size (in MB) before truncation.
 	// Override via environment variable SANDBOX_TRACE_MAX_SIZE_MB.
@@ -283,8 +280,9 @@ func extractPodInfo(obj interface{}) (podUID, instanceID string, podCreationTime
 
 // --- 核心埋点函数 ---
 
-// traceLog 构造并输出符合 OTel 风格的日志
-func traceLog(ctx context.Context, phase string, startTime time.Time, success bool, errCode string, obj interface{}) {
+// traceLog 构造并输出符合 OTel 风格的日志。
+// module 标识调用方（如 sandbox-controller、sandbox-manager），写入 entry.module 字段。
+func traceLog(ctx context.Context, module, phase string, startTime time.Time, success bool, errCode string, obj interface{}) {
 	now := time.Now().UTC()
 
 	// 1. 提取对象信息
@@ -320,7 +318,7 @@ func traceLog(ctx context.Context, phase string, startTime time.Time, success bo
 	}
 
 	entry.CostTime = now.Sub(startTime).Milliseconds()
-	entry.Module = defaultModuleName
+	entry.Module = module
 
 	if !podCreationTime.IsZero() {
 		entry.PodCreationTime = podCreationTime.UTC().Format(time.RFC3339)
@@ -350,13 +348,14 @@ func traceLog(ctx context.Context, phase string, startTime time.Time, success bo
 
 // TraceOperation runs op() and emits a structured trace entry derived from
 // phase and obj. The returned error is the original error from op().
+// module 标识调用方组件（如 "sandbox-controller"、"sandbox-manager"），写入 entry.module 字段。
 //
 // Usage:
 //
-//	err := tracing.TraceOperation(ctx, AcsCreatePod, pod, func() error {
+//	err := tracing.TraceOperation(ctx, "sandbox-controller", AcsCreatePod, pod, func() error {
 //	    return r.Create(ctx, pod)
 //	})
-func TraceOperation(ctx context.Context, phase string, obj interface{}, op func() error) error {
+func TraceOperation(ctx context.Context, module, phase string, obj interface{}, op func() error) error {
 	startTime := time.Now()
 	err := op()
 	if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxTraceLogGate) {
@@ -366,14 +365,15 @@ func TraceOperation(ctx context.Context, phase string, obj interface{}, op func(
 	success := err == nil
 	errCode := classifyError(err)
 
-	traceLog(ctx, phase, startTime, success, errCode, obj)
+	traceLog(ctx, module, phase, startTime, success, errCode, obj)
 	return err
 }
 
 // TraceOperationTreatNotFoundAsSuccess is like TraceOperation but treats NotFound as success in trace logging.
 // The original error (including NotFound) is still returned to the caller for further handling.
 // Use this for Delete operations where NotFound is an acceptable outcome.
-func TraceOperationTreatNotFoundAsSuccess(ctx context.Context, phase string, obj interface{}, op func() error) error {
+// module 标识调用方组件（如 "sandbox-controller"、"sandbox-manager"），写入 entry.module 字段。
+func TraceOperationTreatNotFoundAsSuccess(ctx context.Context, module, phase string, obj interface{}, op func() error) error {
 	startTime := time.Now()
 	err := op()
 	if !utilfeature.DefaultFeatureGate.Enabled(features.SandboxTraceLogGate) {
@@ -386,6 +386,6 @@ func TraceOperationTreatNotFoundAsSuccess(ctx context.Context, phase string, obj
 		errCode = classifyError(err)
 	}
 
-	traceLog(ctx, phase, startTime, success, errCode, obj)
+	traceLog(ctx, module, phase, startTime, success, errCode, obj)
 	return err
 }

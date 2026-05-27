@@ -49,6 +49,9 @@ const (
 	phaseAcsResumePod        = "ACS-Resume-Pod"
 	phaseAcsPatch            = "ACS-Patch"
 	phaseAcsAgentRuntimeInit = "ACS-Agent-Runtime-Init"
+
+	// testModule 为单测中传入 traceLog/TraceOperation 的模块名。
+	testModule = "sandbox-controller"
 )
 
 // resetTraceState resets the global tracing state for test isolation.
@@ -375,7 +378,7 @@ func TestTraceLog_SuccessfulOperation(t *testing.T) {
 		},
 	}
 
-	traceLog(ctx, phaseAcsCreatePod, time.Now().Add(-100*time.Millisecond), true, "", pod)
+	traceLog(ctx, testModule, phaseAcsCreatePod, time.Now().Add(-100*time.Millisecond), true, "", pod)
 
 	content, err := os.ReadFile(tmpFile)
 	assert.NoError(t, err)
@@ -390,7 +393,7 @@ func TestTraceLog_SuccessfulOperation(t *testing.T) {
 	assert.Equal(t, "aaaaaaaabbbbccccddddeeeeeeeeeeee", entry.TraceID)
 	assert.Equal(t, "HandleResource", entry.Name)
 	assert.Equal(t, "INTERNAL", entry.Kind)
-	assert.Equal(t, defaultModuleName, entry.Module)
+	assert.Equal(t, testModule, entry.Module)
 	assert.Equal(t, "test-cluster", entry.Attributes.K8sClusterID)
 	assert.Equal(t, "i-test123", entry.Attributes.K8sResourceID)
 	assert.Equal(t, "2026-01-10T08:00:00Z", entry.PodCreationTime)
@@ -406,7 +409,7 @@ func TestTraceLog_FailedOperation(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{UID: types.UID("11111111-2222-3333-4444-555555555555")},
 	}
 
-	traceLog(ctx, phaseAcsDeletePod, time.Now().Add(-50*time.Millisecond), false, "Conflict", pod)
+	traceLog(ctx, testModule, phaseAcsDeletePod, time.Now().Add(-50*time.Millisecond), false, "Conflict", pod)
 
 	content, err := os.ReadFile(tmpFile)
 	assert.NoError(t, err)
@@ -422,7 +425,7 @@ func TestTraceLog_NilObject_SkipsOutput(t *testing.T) {
 	tmpFile := setupTraceFile(t)
 	ctx := context.Background()
 
-	traceLog(ctx, phaseAcsCreatePod, time.Now(), true, "", nil)
+	traceLog(ctx, testModule, phaseAcsCreatePod, time.Now(), true, "", nil)
 
 	content, err := os.ReadFile(tmpFile)
 	assert.NoError(t, err)
@@ -439,7 +442,7 @@ func TestTraceOperation_Success(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{UID: types.UID("op-uid-aaaa-bbbb-cccc-dddd")},
 	}
 
-	err := TraceOperation(ctx, phaseAcsCreatePod, pod, func() error {
+	err := TraceOperation(ctx, testModule, phaseAcsCreatePod, pod, func() error {
 		return nil
 	})
 	assert.NoError(t, err)
@@ -462,7 +465,7 @@ func TestTraceOperation_Error(t *testing.T) {
 	}
 
 	opErr := fmt.Errorf("network timeout")
-	err := TraceOperation(ctx, phaseAcsPatch, pod, func() error {
+	err := TraceOperation(ctx, testModule, phaseAcsPatch, pod, func() error {
 		return opErr
 	})
 	assert.Equal(t, opErr, err, "should return original error")
@@ -489,7 +492,7 @@ func TestTraceOperation_FeatureGateDisabled(t *testing.T) {
 	}
 
 	opErr := fmt.Errorf("something broke")
-	err := TraceOperation(ctx, phaseAcsCreatePod, pod, func() error {
+	err := TraceOperation(ctx, testModule, phaseAcsCreatePod, pod, func() error {
 		return opErr
 	})
 
@@ -508,7 +511,7 @@ func TestTraceOperationTreatNotFoundAsSuccess_NotFoundError(t *testing.T) {
 	}
 
 	notFoundErr := errors.NewNotFound(schema.GroupResource{Resource: "pods"}, "test-pod")
-	err := TraceOperationTreatNotFoundAsSuccess(ctx, phaseAcsDeletePod, pod, func() error {
+	err := TraceOperationTreatNotFoundAsSuccess(ctx, testModule, phaseAcsDeletePod, pod, func() error {
 		return notFoundErr
 	})
 
@@ -534,7 +537,7 @@ func TestTraceOperationTreatNotFoundAsSuccess_OtherError(t *testing.T) {
 	}
 
 	conflictErr := errors.NewConflict(schema.GroupResource{Resource: "pods"}, "p", fmt.Errorf("conflict"))
-	err := TraceOperationTreatNotFoundAsSuccess(ctx, phaseAcsDeletePod, pod, func() error {
+	err := TraceOperationTreatNotFoundAsSuccess(ctx, testModule, phaseAcsDeletePod, pod, func() error {
 		return conflictErr
 	})
 
@@ -557,7 +560,7 @@ func TestTraceOperationTreatNotFoundAsSuccess_Success(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{UID: types.UID("delete-uid-success-0000")},
 	}
 
-	err := TraceOperationTreatNotFoundAsSuccess(ctx, phaseAcsDeletePod, pod, func() error {
+	err := TraceOperationTreatNotFoundAsSuccess(ctx, testModule, phaseAcsDeletePod, pod, func() error {
 		return nil
 	})
 
@@ -628,7 +631,7 @@ func TestTraceOutput_Visual(t *testing.T) {
 	for _, s := range scenarios {
 		startTime := time.Now()
 		time.Sleep(s.delay)
-		traceLog(ctx, s.phase, startTime, true, "", s.obj)
+		traceLog(ctx, testModule, s.phase, startTime, true, "", s.obj)
 	}
 
 	// Read and display
