@@ -69,7 +69,7 @@ fi
 # ----------------------------------------------------------------
 echo ""
 echo "==> Step 2: 查找 master 上新增的 commits（不在 develop 中）"
-COMMITS=$(git log "${ORIGIN_REMOTE}/${DEVELOP_BRANCH}..${MASTER_BRANCH}" --oneline --reverse --no-merges)
+COMMITS=$(git log "${ORIGIN_REMOTE}/${DEVELOP_BRANCH}...${MASTER_BRANCH}" --oneline --reverse --no-merges --cherry-pick --right-only)
 
 if [[ -z "${COMMITS}" ]]; then
     echo "    没有需要同步的新 commits，已是最新状态。"
@@ -106,7 +106,7 @@ fi
 
 git checkout -b "${SYNC_BRANCH}" "${ORIGIN_REMOTE}/${DEVELOP_BRANCH}"
 
-COMMIT_HASHES=$(git log "${ORIGIN_REMOTE}/${DEVELOP_BRANCH}..${MASTER_BRANCH}" --reverse --no-merges --format="%H")
+COMMIT_HASHES=$(git log "${ORIGIN_REMOTE}/${DEVELOP_BRANCH}...${MASTER_BRANCH}" --reverse --no-merges --cherry-pick --right-only --format="%H")
 CURRENT=0
 
 echo "${COMMIT_HASHES}" | while IFS= read -r hash; do
