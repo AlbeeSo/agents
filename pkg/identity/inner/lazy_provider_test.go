@@ -14,19 +14,21 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package identity
+package inner
 
 import (
 	"context"
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/features"
+	"github.com/openkruise/agents/pkg/identity"
 	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 )
 
@@ -38,15 +40,15 @@ func TestNewLazySecureProvider(t *testing.T) {
 
 func TestLazySecureProvider_Resolve(t *testing.T) {
 	tests := []struct {
-		name           string
-		gateEnabled    bool
-		expectDefault  bool // true means should resolve to defaultTokenProvider (UUID baseline)
-		expectFailing  bool // true means should resolve to failingProvider
+		name          string
+		gateEnabled   bool
+		expectUUID    bool // gate disabled → UUID baseline (validated by behavior)
+		expectFailing bool // gate enabled but endpoint missing → failingProvider
 	}{
 		{
-			name:          "feature gate disabled returns UUID baseline",
-			gateEnabled:   false,
-			expectDefault: true,
+			name:        "feature gate disabled returns UUID baseline",
+			gateEnabled: false,
+			expectUUID:  true,
 		},
 		{
 			name:          "feature gate enabled but endpoint not set returns failingProvider",
@@ -72,9 +74,16 @@ func TestLazySecureProvider_Resolve(t *testing.T) {
 			resolved := p.resolve()
 
 			require.NotNil(t, resolved)
-			if tt.expectDefault {
-				_, ok := resolved.(*defaultTokenProvider)
-				assert.True(t, ok, "expected defaultTokenProvider (UUID baseline)")
+			if tt.expectUUID {
+				// Behavior assertion: UUID baseline must produce parseable UUID tokens
+				// without contacting any HTTP endpoint. We avoid asserting concrete
+				// types from the community baseline to keep this test free of any
+				// pkg/identity private-symbol coupling.
+				resp, err := resolved.IssueToken(context.Background(), identity.TokenRequest{TokenType: identity.TokenTypeAgent})
+				require.NoError(t, err)
+				require.NotNil(t, resp)
+				_, parseErr := uuid.Parse(resp.AccessToken)
+				assert.NoError(t, parseErr, "UUID baseline must produce parseable UUID tokens")
 			}
 			if tt.expectFailing {
 				fp, ok := resolved.(*failingProvider)
@@ -98,7 +107,7 @@ func TestLazySecureProvider_Resolve_OnlyOnce(t *testing.T) {
 
 	// Resolve multiple times concurrently.
 	var wg sync.WaitGroup
-	results := make([]IdentityProvider, 10)
+	results := make([]identity.IdentityProvider, 10)
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
 		go func(idx int) {
@@ -124,7 +133,7 @@ func TestLazySecureProvider_IssueToken_DelegatesToResolved(t *testing.T) {
 	}()
 
 	p := newLazySecureProvider()
-	resp, err := p.IssueToken(context.Background(), TokenRequest{TokenType: TokenTypeAgent})
+	resp, err := p.IssueToken(context.Background(), identity.TokenRequest{TokenType: identity.TokenTypeAgent})
 
 	require.NoError(t, err)
 	require.NotNil(t, resp)
@@ -144,21 +153,13 @@ func TestLazySecureProvider_PropagateSecurityToken_DelegatesToResolved(t *testin
 	sbx := &agentsv1alpha1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
 	}
-	err := p.PropagateSecurityToken(context.Background(), sbx, &TokenResponse{AccessToken: "tok"})
+	err := p.PropagateSecurityToken(context.Background(), sbx, &identity.TokenResponse{AccessToken: "tok"})
 	assert.NoError(t, err, "UUID baseline PropagateSecurityToken is a no-op")
-}
-
-func TestInnerConfig_InitRegistersLazyProvider(t *testing.T) {
-	// The init() in inner_config.go has already run by the time this test executes.
-	// The global provider should be the lazySecureProvider directly (no fallback wrapper).
-	require.NotNil(t, provider)
-	_, ok := provider.(*lazySecureProvider)
-	assert.True(t, ok, "global provider should be *lazySecureProvider after RegisterProvider")
 }
 
 func TestLazySecureProvider_ImplementsIdentityProvider(t *testing.T) {
 	// Compile-time check that lazySecureProvider implements IdentityProvider.
-	var _ IdentityProvider = (*lazySecureProvider)(nil)
+	var _ identity.IdentityProvider = (*lazySecureProvider)(nil)
 
 	// Verify SecurityIdentityProviderGate is a known feature gate by checking
 	// that Enabled() does not panic (unknown gates would panic).

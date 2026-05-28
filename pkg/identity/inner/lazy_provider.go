@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package identity
+package inner
 
 import (
 	"context"
@@ -24,6 +24,7 @@ import (
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/features"
+	"github.com/openkruise/agents/pkg/identity"
 	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 )
 
@@ -38,23 +39,22 @@ import (
 //	the gate in init() always reads its static default (false) and a deployment
 //	that turns the gate on via flag would silently be ignored.
 //
-// To keep this package free of any main()-side wiring (the cmd binaries are
-// community baseline files), inner_config.go's init() unconditionally registers
-// this lazy wrapper via RegisterProvider. The first call to IssueToken or
-// PropagateSecurityToken — which always happens after pflag.Parse() — triggers
-// resolve(): it inspects the live gate value and, only when the gate is enabled,
-// constructs the enterprise secure provider (HTTP client, mTLS material, etc.).
-// When the gate is disabled, resolve() returns the UUID baseline provider so
-// that no environment variables are read, no HTTP client is built and no
-// certificates are loaded — preserving the "do not initialize identity provider
-// when the gate is off" contract.
+// To keep the community baseline (cmd/sandbox-manager/main.go, default_provider.go,
+// etc.) untouched, config.go's init() unconditionally registers this lazy wrapper
+// via identity.RegisterProvider. The first call to IssueToken or PropagateSecurityToken
+// — which always happens after pflag.Parse() — triggers resolve(): it inspects the
+// live gate value and, only when the gate is enabled, constructs the enterprise
+// secureIdentityProvider (HTTP client, mTLS material, etc.). When the gate is
+// disabled, resolve() returns the UUID baseline provider so that no environment
+// variables are read, no HTTP client is built and no certificates are loaded —
+// preserving the "do not initialize identity provider when the gate is off" contract.
 //
 // resolve() runs exactly once via sync.Once. From the second call onwards, every
 // method is a single indirection over the resolved IdentityProvider, so the
 // runtime overhead compared to a directly-registered provider is negligible.
 type lazySecureProvider struct {
 	once sync.Once
-	real IdentityProvider
+	real identity.IdentityProvider
 }
 
 // newLazySecureProvider returns a lazySecureProvider that has not yet been
@@ -72,12 +72,12 @@ func newLazySecureProvider() *lazySecureProvider {
 //   - SecurityIdentityProviderGate enabled → buildSecureProvider, which returns
 //     a failingProvider when misconfigured so that errors are surfaced rather
 //     than silently degraded to a meaningless UUID token.
-func (l *lazySecureProvider) resolve() IdentityProvider {
+func (l *lazySecureProvider) resolve() identity.IdentityProvider {
 	l.once.Do(func() {
 		if !utilfeature.DefaultFeatureGate.Enabled(features.SecurityIdentityProviderGate) {
 			klog.InfoS("identity provider feature gate disabled, keeping UUID baseline",
 				"featureGate", features.SecurityIdentityProviderGate)
-			l.real = NewDefaultIdentityProvider()
+			l.real = identity.NewDefaultIdentityProvider()
 			return
 		}
 		l.real = buildSecureProvider()
@@ -87,12 +87,12 @@ func (l *lazySecureProvider) resolve() IdentityProvider {
 
 // IssueToken delegates to the resolved provider, triggering lazy resolution on
 // the first invocation.
-func (l *lazySecureProvider) IssueToken(ctx context.Context, req TokenRequest) (*TokenResponse, error) {
+func (l *lazySecureProvider) IssueToken(ctx context.Context, req identity.TokenRequest) (*identity.TokenResponse, error) {
 	return l.resolve().IssueToken(ctx, req)
 }
 
 // PropagateSecurityToken delegates to the resolved provider, triggering lazy
 // resolution on the first invocation.
-func (l *lazySecureProvider) PropagateSecurityToken(ctx context.Context, sbx *agentsv1alpha1.Sandbox, tokenResp *TokenResponse) error {
+func (l *lazySecureProvider) PropagateSecurityToken(ctx context.Context, sbx *agentsv1alpha1.Sandbox, tokenResp *identity.TokenResponse) error {
 	return l.resolve().PropagateSecurityToken(ctx, sbx, tokenResp)
 }

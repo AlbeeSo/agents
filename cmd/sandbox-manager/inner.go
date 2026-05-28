@@ -18,7 +18,8 @@ package main
 
 // Blank import wires enterprise-only side effects (e.g. SecurityTokenPropagator that
 // writes the issued security token onto the sandbox runtime during claim) into the
-// global identity registry. The package's init() is the single entry point for these
-// registrations; importing it here is the documented way to opt the sandbox-manager
-// binary into them without changing call sites in pkg/identity.
-import _ "github.com/openkruise/agents/pkg/utils/identityutils/core"
+// inner identity registry. The subpackage's init() is the single entry point for
+// these registrations; importing it here is the documented way to opt the
+// sandbox-manager binary into them without modifying community baseline files in
+// pkg/identity.
+import _ "github.com/openkruise/agents/pkg/identity/inner"

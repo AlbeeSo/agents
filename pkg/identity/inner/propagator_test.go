@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package core
+package inner
 
 import (
 	"context"
@@ -188,4 +188,20 @@ func TestWriteSecurityTokenToRuntime(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRegisterPropagator(t *testing.T) {
+	saved := propagators
+	defer func() { propagators = saved }()
+	propagators = nil
+
+	RegisterPropagator(func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
+		return nil
+	})
+	assert.Len(t, propagators, 1)
+
+	RegisterPropagator(func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
+		return fmt.Errorf("err")
+	})
+	assert.Len(t, propagators, 2)
 }

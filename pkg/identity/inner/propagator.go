@@ -14,16 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package identityutils hosts enterprise-only identity propagation side effects
-// that are invoked during the sandbox claim pipeline. It is imported via blank
-// import from cmd/sandbox-manager/inner.go so that its init() registers
-// enterprise propagators into the global identity registry.
-//
-// This package exists as a separate package (rather than living inside pkg/identity)
-// to avoid an import cycle: pkg/identity → pkg/utils/runtime → pkg/sandbox-manager/config
-// → pkg/identity. By placing the propagator implementation here, the dependency graph
-// remains acyclic: identityutils → {pkg/identity, pkg/utils/runtime, pkg/utils/sandboxutils}.
-package core
+package inner
 
 import (
 	"context"
@@ -39,28 +30,51 @@ import (
 	"github.com/openkruise/agents/pkg/utils/sandboxutils"
 )
 
+// SecurityTokenPropagator is the enterprise-side propagator function signature.
+//
+// It mirrors identity.SecurityTokenPropagator on purpose, but lives in this inner
+// subpackage because the enterprise propagator slice is maintained here — the
+// community baseline registry in pkg/identity is intentionally left alone so the
+// community baseline file pkg/identity/security_token_propagator.go is never
+// modified by the enterprise build.
+type SecurityTokenPropagator func(ctx context.Context, sbx *agentsv1alpha1.Sandbox, tokenResp *identity.TokenResponse) error
+
+// propagators holds every enterprise-only SecurityTokenPropagator. It is mutated
+// only during init() phase via RegisterPropagator and read live from
+// secureIdentityProvider.PropagateSecurityToken — by the time PropagateSecurityToken
+// runs, init() has long completed and the slice is therefore immutable in practice.
+//
+// Keeping the registry in this subpackage (rather than in pkg/identity) is the key
+// design decision behind the inner-package isolation: it allows enterprise
+// propagators to be added or removed without ever touching community baseline files.
+var propagators []SecurityTokenPropagator
+
+// RegisterPropagator appends a propagator to the enterprise registry. It is
+// intended to be called from init() of enterprise-only files inside this subpackage.
+// Concurrent calls are unsafe and not supported — registration must complete during
+// the single-threaded init() phase.
+func RegisterPropagator(p SecurityTokenPropagator) {
+	propagators = append(propagators, p)
+	klog.Infof("inner security token propagator registered, total: %d", len(propagators))
+}
+
 // DefaultSecurityTokenFilePath is the parent directory inside the sandbox runtime under
 // which the agent security token file is materialized. Per-sandbox files are named after
 // an MD5 digest of "<namespace>-<name>-<uid>" so collisions across sandboxes are
 // effectively impossible.
 const DefaultSecurityTokenFilePath = "/var/opt/sandbox/agent-token/"
 
-// init registers WriteSecurityTokenToRuntime as the enterprise SecurityTokenPropagator
-// that runs after every successful IssueToken call. The sandbox-manager binary triggers
-// this init via blank import in cmd/sandbox-manager/inner.go.
-//
-// pkg/identity reads the propagator slice live during PropagateSecurityToken (no
-// snapshot), so this late registration — which by Go's init ordering rules necessarily
-// runs after pkg/identity's own init — still takes effect at runtime.
+// init registers WriteSecurityTokenToRuntime as the enterprise propagator that
+// runs after every successful IssueToken call.
 func init() {
-	identity.RegisterSecurityTokenPropagator(WriteSecurityTokenToRuntime)
+	RegisterPropagator(WriteSecurityTokenToRuntime)
 }
 
 // WriteSecurityTokenToRuntime persists the issued security token onto the sandbox
 // runtime as a JSON file at DefaultSecurityTokenFilePath/<hash>.token, where <hash> is
 // the MD5 digest of "<namespace>-<name>-<uid>".
 //
-// It is wired as a SecurityTokenPropagator and is invoked synchronously during the claim
+// It is wired as a propagator via init() and is invoked synchronously during the claim
 // flow right after the enterprise identity provider issues a token. The file write goes
 // through the standard runtime.WriteFileWithRuntime helper so that all sandbox-runtime
 // HTTP plumbing (URL resolution, X-Access-Token header, multipart body, timeouts) lives

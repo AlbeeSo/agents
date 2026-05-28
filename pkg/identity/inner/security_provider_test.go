@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package identity
+package inner
 
 import (
 	"context"
@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/identity"
 )
 
 // ---------------------------------------------------------------------------
@@ -373,7 +374,7 @@ func TestBuildSecureProvider(t *testing.T) {
 
 func TestFailingProvider_IssueToken(t *testing.T) {
 	fp := &failingProvider{reason: "endpoint not configured"}
-	resp, err := fp.IssueToken(context.Background(), TokenRequest{TokenType: TokenTypeAgent})
+	resp, err := fp.IssueToken(context.Background(), identity.TokenRequest{TokenType: identity.TokenTypeAgent})
 	assert.Nil(t, resp)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "enterprise identity provider unavailable")
@@ -383,7 +384,7 @@ func TestFailingProvider_IssueToken(t *testing.T) {
 func TestFailingProvider_PropagateSecurityToken(t *testing.T) {
 	fp := &failingProvider{reason: "cert read failure"}
 	sbx := &agentsv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"}}
-	err := fp.PropagateSecurityToken(context.Background(), sbx, &TokenResponse{AccessToken: "tok"})
+	err := fp.PropagateSecurityToken(context.Background(), sbx, &identity.TokenResponse{AccessToken: "tok"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "enterprise identity provider unavailable")
 	assert.Contains(t, err.Error(), "cert read failure")
@@ -586,8 +587,8 @@ func TestIdentityProviderClient_Invoke(t *testing.T) {
 				httpClient: server.Client(),
 			}
 
-			var resp TokenResponse
-			err := client.Invoke(context.Background(), ActionIssueToken, TokenRequest{TokenType: TokenTypeAgent}, &resp)
+			var resp identity.TokenResponse
+			err := client.Invoke(context.Background(), ActionIssueToken, identity.TokenRequest{TokenType: identity.TokenTypeAgent}, &resp)
 			if tt.expectError != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.expectError)
@@ -631,8 +632,8 @@ func TestIdentityProviderClient_Invoke_NoAuthToken(t *testing.T) {
 		httpClient: server.Client(),
 	}
 
-	var resp TokenResponse
-	err := client.Invoke(context.Background(), ActionIssueToken, TokenRequest{}, &resp)
+	var resp identity.TokenResponse
+	err := client.Invoke(context.Background(), ActionIssueToken, identity.TokenRequest{}, &resp)
 	require.NoError(t, err)
 }
 
@@ -652,8 +653,8 @@ func TestIdentityProviderClient_Invoke_ContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // cancel immediately
 
-	var resp TokenResponse
-	err := client.Invoke(ctx, ActionIssueToken, TokenRequest{}, &resp)
+	var resp identity.TokenResponse
+	err := client.Invoke(ctx, ActionIssueToken, identity.TokenRequest{}, &resp)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to call identity provider")
 }
@@ -672,7 +673,7 @@ func TestIdentityProviderTokenProvider_IssueToken(t *testing.T) {
 			name: "successful token issuance",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
-				_ = json.NewEncoder(w).Encode(TokenResponse{
+				_ = json.NewEncoder(w).Encode(identity.TokenResponse{
 					RequestID:   "req-1",
 					AccessToken: "issued-token-123",
 				})
@@ -683,7 +684,7 @@ func TestIdentityProviderTokenProvider_IssueToken(t *testing.T) {
 			name: "empty access token returns error",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
-				_ = json.NewEncoder(w).Encode(TokenResponse{
+				_ = json.NewEncoder(w).Encode(identity.TokenResponse{
 					RequestID:   "req-2",
 					AccessToken: "",
 				})
@@ -713,7 +714,7 @@ func TestIdentityProviderTokenProvider_IssueToken(t *testing.T) {
 				},
 			}
 
-			resp, err := provider.IssueToken(context.Background(), TokenRequest{TokenType: TokenTypeAgent})
+			resp, err := provider.IssueToken(context.Background(), identity.TokenRequest{TokenType: identity.TokenTypeAgent})
 			if tt.expectError != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.expectError)
@@ -734,11 +735,11 @@ func TestIdentityProviderTokenProvider_IssueToken(t *testing.T) {
 
 func TestSecureIdentityProvider_IssueToken(t *testing.T) {
 	mockTP := &mockTokenProvider{
-		resp: &TokenResponse{RequestID: "r1", AccessToken: "secure-token"},
+		resp: &identity.TokenResponse{RequestID: "r1", AccessToken: "secure-token"},
 	}
 	sp := newSecureIdentityProvider(mockTP)
 
-	resp, err := sp.IssueToken(context.Background(), TokenRequest{TokenType: TokenTypePrincipal})
+	resp, err := sp.IssueToken(context.Background(), identity.TokenRequest{TokenType: identity.TokenTypePrincipal})
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.Equal(t, "secure-token", resp.AccessToken)
@@ -750,7 +751,7 @@ func TestSecureIdentityProvider_IssueToken_Error(t *testing.T) {
 	}
 	sp := newSecureIdentityProvider(mockTP)
 
-	_, err := sp.IssueToken(context.Background(), TokenRequest{})
+	_, err := sp.IssueToken(context.Background(), identity.TokenRequest{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "upstream failed")
 }
@@ -770,7 +771,7 @@ func TestSecureIdentityProvider_PropagateSecurityToken(t *testing.T) {
 		{
 			name: "single propagator success",
 			propagators: []SecurityTokenPropagator{
-				func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *TokenResponse) error {
+				func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
 					return nil
 				},
 			},
@@ -779,10 +780,10 @@ func TestSecureIdentityProvider_PropagateSecurityToken(t *testing.T) {
 		{
 			name: "first propagator error is returned and all propagators are called",
 			propagators: []SecurityTokenPropagator{
-				func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *TokenResponse) error {
+				func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
 					return fmt.Errorf("propagator-1 failed")
 				},
-				func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *TokenResponse) error {
+				func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
 					return nil // still called
 				},
 			},
@@ -792,10 +793,10 @@ func TestSecureIdentityProvider_PropagateSecurityToken(t *testing.T) {
 		{
 			name: "all errors accumulated when multiple propagators fail",
 			propagators: []SecurityTokenPropagator{
-				func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *TokenResponse) error {
+				func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
 					return fmt.Errorf("first-error")
 				},
-				func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *TokenResponse) error {
+				func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
 					return fmt.Errorf("second-error")
 				},
 			},
@@ -805,19 +806,19 @@ func TestSecureIdentityProvider_PropagateSecurityToken(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Save and restore global propagators.
-			saved := securityTokenPropagators
-			defer func() { securityTokenPropagators = saved }()
-			securityTokenPropagators = tt.propagators
+			// Save and restore inner subpackage propagators slice.
+			saved := propagators
+			defer func() { propagators = saved }()
+			propagators = tt.propagators
 
 			sp := newSecureIdentityProvider(&mockTokenProvider{
-				resp: &TokenResponse{AccessToken: "tok"},
+				resp: &identity.TokenResponse{AccessToken: "tok"},
 			})
 
 			sbx := &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
 			}
-			err := sp.PropagateSecurityToken(context.Background(), sbx, &TokenResponse{AccessToken: "tok"})
+			err := sp.PropagateSecurityToken(context.Background(), sbx, &identity.TokenResponse{AccessToken: "tok"})
 			if tt.expectError != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.expectError)
@@ -832,29 +833,29 @@ func TestSecureIdentityProvider_PropagateSecurityToken(t *testing.T) {
 }
 
 func TestSecureIdentityProvider_PropagateSecurityToken_AllPropagatorsCalled(t *testing.T) {
-	saved := securityTokenPropagators
-	defer func() { securityTokenPropagators = saved }()
+	saved := propagators
+	defer func() { propagators = saved }()
 
 	callCount := 0
-	securityTokenPropagators = []SecurityTokenPropagator{
-		func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *TokenResponse) error {
+	propagators = []SecurityTokenPropagator{
+		func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
 			callCount++
 			return fmt.Errorf("err-1")
 		},
-		func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *TokenResponse) error {
+		func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
 			callCount++
 			return nil
 		},
-		func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *TokenResponse) error {
+		func(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
 			callCount++
 			return fmt.Errorf("err-3")
 		},
 	}
 
-	sp := newSecureIdentityProvider(&mockTokenProvider{resp: &TokenResponse{AccessToken: "tok"}})
+	sp := newSecureIdentityProvider(&mockTokenProvider{resp: &identity.TokenResponse{AccessToken: "tok"}})
 	sbx := &agentsv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"}}
 
-	err := sp.PropagateSecurityToken(context.Background(), sbx, &TokenResponse{AccessToken: "tok"})
+	err := sp.PropagateSecurityToken(context.Background(), sbx, &identity.TokenResponse{AccessToken: "tok"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "err-1", "joined error must contain first propagator failure")
 	assert.Contains(t, err.Error(), "err-3", "joined error must contain third propagator failure")
@@ -866,10 +867,10 @@ func TestSecureIdentityProvider_PropagateSecurityToken_AllPropagatorsCalled(t *t
 // ---------------------------------------------------------------------------
 
 type mockTokenProvider struct {
-	resp *TokenResponse
+	resp *identity.TokenResponse
 	err  error
 }
 
-func (m *mockTokenProvider) IssueToken(_ context.Context, _ TokenRequest) (*TokenResponse, error) {
+func (m *mockTokenProvider) IssueToken(_ context.Context, _ identity.TokenRequest) (*identity.TokenResponse, error) {
 	return m.resp, m.err
 }

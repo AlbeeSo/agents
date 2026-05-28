@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package identity
+package inner
 
 import (
 	"bytes"
@@ -35,6 +35,7 @@ import (
 	"k8s.io/klog/v2"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/identity"
 )
 
 // Environment variable keys for the enterprise identity provider configuration.
@@ -103,11 +104,11 @@ type failingProvider struct {
 	reason string
 }
 
-func (f *failingProvider) IssueToken(_ context.Context, _ TokenRequest) (*TokenResponse, error) {
+func (f *failingProvider) IssueToken(_ context.Context, _ identity.TokenRequest) (*identity.TokenResponse, error) {
 	return nil, fmt.Errorf("enterprise identity provider unavailable: %s", f.reason)
 }
 
-func (f *failingProvider) PropagateSecurityToken(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *TokenResponse) error {
+func (f *failingProvider) PropagateSecurityToken(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
 	return fmt.Errorf("enterprise identity provider unavailable: %s", f.reason)
 }
 
@@ -128,7 +129,7 @@ func (f *failingProvider) PropagateSecurityToken(_ context.Context, _ *agentsv1a
 //   - IDENTITY_PROVIDER_ENDPOINT set and construction succeeds: returns a
 //     secureIdentityProvider that performs HTTPS token issuance and runs every
 //     registered propagator.
-func buildSecureProvider() IdentityProvider {
+func buildSecureProvider() identity.IdentityProvider {
 	endpoint := os.Getenv(EnvIdentityProviderEndpoint)
 	if endpoint == "" {
 		reason := fmt.Sprintf("%s not set while SecurityIdentityProvider feature gate is enabled", EnvIdentityProviderEndpoint)
@@ -317,9 +318,9 @@ type IdentityProviderOptions struct {
 //
 // The returned provider has no built-in fallback: any failure is propagated to the
 // caller. Fallback to the community UUID provider is applied uniformly at the
-// registration layer (RegisterProvider), so the package keeps a single, well-defined
-// fallback boundary.
-func NewIdentityProviderTokenProvider(opts IdentityProviderOptions) (TokenProvider, error) {
+// registration layer (identity.RegisterProvider), so the package keeps a single,
+// well-defined fallback boundary.
+func NewIdentityProviderTokenProvider(opts IdentityProviderOptions) (identity.TokenProvider, error) {
 	client, err := newIdentityProviderClient(opts)
 	if err != nil {
 		return nil, err
@@ -427,11 +428,11 @@ func buildTLSConfig(opts IdentityProviderOptions) (*tls.Config, error) {
 	return tlsConfig, nil
 }
 
-func (p *identityProviderTokenProvider) IssueToken(ctx context.Context, req TokenRequest) (*TokenResponse, error) {
+func (p *identityProviderTokenProvider) IssueToken(ctx context.Context, req identity.TokenRequest) (*identity.TokenResponse, error) {
 	logger := klog.FromContext(ctx)
 	start := time.Now()
 
-	var tokenResp TokenResponse
+	var tokenResp identity.TokenResponse
 	if err := p.client.Invoke(ctx, ActionIssueToken, req, &tokenResp); err != nil {
 		return nil, err
 	}
@@ -504,26 +505,27 @@ func (c *identityProviderClient) Invoke(ctx context.Context, actionName string, 
 
 // secureIdentityProvider is the enterprise IdentityProvider implementation. It wraps a
 // TokenProvider (typically the HTTPS-based identityProviderTokenProvider) and dispatches
-// post-token side effects through the global SecurityTokenPropagator registry, providing
-// real token issuance and propagation — as opposed to the community UUID-based no-op
-// baseline.
+// post-token side effects through the inner subpackage's own propagator registry,
+// providing real token issuance and propagation — as opposed to the community UUID-based
+// no-op baseline.
 //
-// Propagators are read live from securityTokenPropagators each time PropagateSecurityToken
-// runs (no defensive snapshot), so enterprise packages may register their propagators in
-// arbitrary init order: even if their init runs after this provider has been installed by
-// inner_config.go's init, their handlers will still be observed at runtime.
+// Propagators are read live from the package-level propagators slice each time
+// PropagateSecurityToken runs (no defensive snapshot), so enterprise files inside this
+// subpackage may register their propagators in arbitrary init order: even if their init
+// runs after this provider has been installed by config.go's init, their handlers will
+// still be observed at runtime.
 type secureIdentityProvider struct {
-	tokenProvider TokenProvider
+	tokenProvider identity.TokenProvider
 }
 
 // newSecureIdentityProvider creates an enterprise IdentityProvider that delegates token
-// issuance to the given TokenProvider and dispatches every registered
-// SecurityTokenPropagator after a successful issuance.
-func newSecureIdentityProvider(tokenProvider TokenProvider) IdentityProvider {
+// issuance to the given TokenProvider and dispatches every registered propagator after a
+// successful issuance.
+func newSecureIdentityProvider(tokenProvider identity.TokenProvider) identity.IdentityProvider {
 	return &secureIdentityProvider{tokenProvider: tokenProvider}
 }
 
-func (s *secureIdentityProvider) IssueToken(ctx context.Context, req TokenRequest) (*TokenResponse, error) {
+func (s *secureIdentityProvider) IssueToken(ctx context.Context, req identity.TokenRequest) (*identity.TokenResponse, error) {
 	return s.tokenProvider.IssueToken(ctx, req)
 }
 
@@ -533,18 +535,18 @@ func (s *secureIdentityProvider) IssueToken(ctx context.Context, req TokenReques
 // as a single combined error so operators can see every failure in one message rather
 // than having to chase individual structured log entries.
 //
-// The propagator slice is read directly from the global registry. The registry is
-// populated only during init() (which runs single-threaded before main), so reads here
+// The propagator slice is read directly from the inner subpackage registry. The registry
+// is populated only during init() (which runs single-threaded before main), so reads here
 // require no additional synchronization.
-func (s *secureIdentityProvider) PropagateSecurityToken(ctx context.Context, sbx *agentsv1alpha1.Sandbox, tokenResp *TokenResponse) error {
-	propagators := securityTokenPropagators
-	if len(propagators) == 0 {
+func (s *secureIdentityProvider) PropagateSecurityToken(ctx context.Context, sbx *agentsv1alpha1.Sandbox, tokenResp *identity.TokenResponse) error {
+	current := propagators
+	if len(current) == 0 {
 		return nil
 	}
 	log := klog.FromContext(ctx)
 	start := time.Now()
 	var propErrs []error
-	for i, propagator := range propagators {
+	for i, propagator := range current {
 		propStart := time.Now()
 		if propErr := propagator(ctx, sbx, tokenResp); propErr != nil {
 			log.Error(propErr, "security token propagator failed", "propagatorIndex", i, "cost", time.Since(propStart))
@@ -553,6 +555,6 @@ func (s *secureIdentityProvider) PropagateSecurityToken(ctx context.Context, sbx
 			log.V(5).Info("security token propagator completed", "propagatorIndex", i, "cost", time.Since(propStart))
 		}
 	}
-	log.Info("security token propagation completed", "propagatorCount", len(propagators), "cost", time.Since(start))
+	log.Info("security token propagation completed", "propagatorCount", len(current), "cost", time.Since(start))
 	return errors.Join(propErrs...)
 }
