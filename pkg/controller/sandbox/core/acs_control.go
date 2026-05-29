@@ -8,6 +8,7 @@ import (
 
 	"github.com/openkruise/agents/pkg/agent-runtime/storages"
 	"github.com/openkruise/agents/pkg/features"
+	"github.com/openkruise/agents/pkg/identity"
 	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	"github.com/openkruise/agents/pkg/utils/sidecarutils"
 
@@ -552,10 +553,24 @@ func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox,
 		klog.InfoS("pod creation disabled", "sandbox", klog.KObj(box))
 		return nil, nil
 	}
+
+	// Ensure all registered CA bundle Secrets exist in the sandbox namespace
+	// before creating the pod. Whether a given spec is actually copied is
+	// decided by its CABundleSpec.EnabledFor predicate (e.g. the gateway CA
+	// spec is bound at controller startup to require the traffic-proxy runtime),
+	// so a missing source Secret only blocks creation when the spec applies.
+	if shouldInjectCABundles() {
+		if err := identity.EnsureAllCACerts(ctx, r.Client, box, box.Namespace); err != nil {
+			klog.ErrorS(err, "failed to ensure CA bundle secrets", "sandbox", klog.KObj(box))
+			return nil, err
+		}
+	}
+
 	pod, err := GenerateAcsPodFromSandbox(ctx, r.Client, box, newStatus.UpdateRevision)
 	if err != nil {
 		return nil, err
 	}
+
 	// 当sandbox在resume状态时，需要带上一些额外的annotations
 	if newStatus.Phase == agentsv1alpha1.SandboxResuming {
 		utils.InjectResumedPod(box, pod)
