@@ -85,7 +85,7 @@ const (
 // action. New APIs introduced by the enterprise build (e.g. RefreshToken,
 // ValidateToken, RevokeToken) should add their action constants here.
 const (
-	ActionIssueToken      = "GetIdentityToken"
+	ActionIssueToken       = "GetIdentityToken"
 	ActionGetProxyCABundle = "GetProxyCABundle"
 )
 
