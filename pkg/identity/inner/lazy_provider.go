@@ -96,3 +96,24 @@ func (l *lazySecureProvider) IssueToken(ctx context.Context, req identity.TokenR
 func (l *lazySecureProvider) PropagateSecurityToken(ctx context.Context, sbx *agentsv1alpha1.Sandbox, tokenResp *identity.TokenResponse) error {
 	return l.resolve().PropagateSecurityToken(ctx, sbx, tokenResp)
 }
+
+// GetProxyCABundle bridges the InnerIdentityProvider extension to the
+// resolved provider. It is the entry point used by the package-level
+// GetProxyCABundle helper in proxy_ca_bundle.go.
+//
+// Behaviour mirrors the lazy resolution contract:
+//   - SecurityIdentityProviderGate disabled → resolve() returns the community
+//     UUID baseline, which does NOT implement InnerIdentityProvider; this
+//     method short-circuits to an empty response, the documented "no proxy CA
+//     configured" community semantics.
+//   - SecurityIdentityProviderGate enabled → resolve() returns either a
+//     secureIdentityProvider (HTTPS call) or a failingProvider (surfaces the
+//     original construction error). Both implement InnerIdentityProvider, so
+//     the type assertion always succeeds and the call is delegated.
+func (l *lazySecureProvider) GetProxyCABundle(ctx context.Context, req GetProxyCABundleRequest) (*GetProxyCABundleResponse, error) {
+	provider, ok := l.resolve().(InnerIdentityProvider)
+	if !ok {
+		return &GetProxyCABundleResponse{}, nil
+	}
+	return provider.GetProxyCABundle(ctx, req)
+}

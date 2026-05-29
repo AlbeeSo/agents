@@ -50,10 +50,22 @@ import (
 	"github.com/openkruise/agents/pkg/identity"
 )
 
+// globalLazyProvider is the inner-owned singleton installed via
+// identity.RegisterProvider. Enterprise extension points that need to invoke
+// inner-only methods (e.g. the package-level GetProxyCABundle helper in
+// proxy_ca_bundle.go) reference it directly so they can call enterprise-only
+// methods without requiring the community baseline package pkg/identity to
+// expose a getter — adding such a getter would violate the X-plan
+// physical-isolation rule that "community baseline files are NEVER modified
+// by the enterprise build". The variable is set exactly once during init()
+// and read-only afterwards, so no synchronization is required.
+var globalLazyProvider *lazySecureProvider
+
 // init installs a lazy enterprise IdentityProvider as the package-level provider
 // of pkg/identity. This file is exclusive to enterprise builds; community builds
 // do not link this subpackage, so the package-level provider stays as the
 // UUID-based no-op implementation in those environments.
 func init() {
-	identity.RegisterProvider(newLazySecureProvider())
+	globalLazyProvider = newLazySecureProvider()
+	identity.RegisterProvider(globalLazyProvider)
 }

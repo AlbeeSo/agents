@@ -85,7 +85,8 @@ const (
 // action. New APIs introduced by the enterprise build (e.g. RefreshToken,
 // ValidateToken, RevokeToken) should add their action constants here.
 const (
-	ActionIssueToken = "GetIdentityToken"
+	ActionIssueToken      = "GetIdentityToken"
+	ActionGetProxyCABundle = "GetProxyCABundle"
 )
 
 // maxIdentityProviderResponseBytes caps the size of a response body read from the
@@ -110,6 +111,15 @@ func (f *failingProvider) IssueToken(_ context.Context, _ identity.TokenRequest)
 
 func (f *failingProvider) PropagateSecurityToken(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *identity.TokenResponse) error {
 	return fmt.Errorf("enterprise identity provider unavailable: %s", f.reason)
+}
+
+// GetProxyCABundle surfaces the original construction failure on every call.
+// It mirrors IssueToken / PropagateSecurityToken behaviour so a mis-configured
+// enterprise build never silently returns an empty CA bundle, which downstream
+// consumers could mistake for "no proxy CA configured" and skip TLS
+// verification on traffic that should be authenticated.
+func (f *failingProvider) GetProxyCABundle(_ context.Context, _ GetProxyCABundleRequest) (*GetProxyCABundleResponse, error) {
+	return nil, fmt.Errorf("enterprise identity provider unavailable: %s", f.reason)
 }
 
 // buildSecureProvider constructs the enterprise secure identity provider from
@@ -527,6 +537,29 @@ func newSecureIdentityProvider(tokenProvider identity.TokenProvider) identity.Id
 
 func (s *secureIdentityProvider) IssueToken(ctx context.Context, req identity.TokenRequest) (*identity.TokenResponse, error) {
 	return s.tokenProvider.IssueToken(ctx, req)
+}
+
+// GetProxyCABundle calls the enterprise identity provider service to fetch the
+// proxy CA certificate bundle. It reuses the same identityProviderClient as
+// IssueToken (same endpoint, mTLS material and timeout configuration) by
+// peeking through the *identityProviderTokenProvider concrete type. Tests that
+// inject a mock TokenProvider (anything other than *identityProviderTokenProvider)
+// receive an empty response — they exercise IssueToken instead and the CA
+// bundle path is covered by dedicated unit tests in security_provider_test.go.
+func (s *secureIdentityProvider) GetProxyCABundle(ctx context.Context, req GetProxyCABundleRequest) (*GetProxyCABundleResponse, error) {
+	tp, ok := s.tokenProvider.(*identityProviderTokenProvider)
+	if !ok || tp.client == nil {
+		return &GetProxyCABundleResponse{}, nil
+	}
+	logger := klog.FromContext(ctx)
+	start := time.Now()
+	var resp GetProxyCABundleResponse
+	if err := tp.client.Invoke(ctx, ActionGetProxyCABundle, req, &resp); err != nil {
+		return nil, err
+	}
+	logger.V(5).Info("proxy CA bundle fetched from identity provider",
+		"requestId", resp.RequestID, "caBundleBytes", len(resp.CABundle), "cost", time.Since(start))
+	return &resp, nil
 }
 
 // PropagateSecurityToken executes every registered propagator sequentially. It always

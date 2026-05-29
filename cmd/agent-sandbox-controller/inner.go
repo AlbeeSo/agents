@@ -13,6 +13,12 @@ import (
 	// blank import must live here — registering it only in cmd/sandbox-manager would be a
 	// no-op for the claim path because the two binaries are separate processes.
 	_ "github.com/openkruise/agents/pkg/identity/inner"
+	// Blank import registers the enterprise SecurityTokenRefresh SetupHook that
+	// runs the caBundleSync Runnable. The hook is invoked from the controller's
+	// Add() after the reconciler is wired with the manager and is gated by the
+	// SecurityIdentityProvider feature gate, so a community deployment never
+	// pays the cost of this extension.
+	_ "github.com/openkruise/agents/pkg/controller/securitytokenrefresh/inner"
 )
 
 var (
