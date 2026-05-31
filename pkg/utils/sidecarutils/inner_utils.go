@@ -57,12 +57,29 @@ func InjectSandboxRuntimesUsingCache(ctx context.Context, sandbox *agentsv1alpha
 		return err
 	}
 
-	runtimes := extractRuntimes(sandbox)
+	// Reuse the community baseline doSidecarInjection by feeding it a *Sandbox.
+	// When the traffic-proxy runtime needs to be injected on top of what the
+	// user declared in Spec.Runtimes, DeepCopy the sandbox before mutating it
+	// so the original object (owned by the caller / informer cache) is left
+	// untouched. Append the runtime idempotently in case it is already present.
+	sb := sandbox
 	if trafficproxy.ShouldInjectTrafficProxy(pod) {
-		runtimes = append(runtimes, agentsv1alpha1.RuntimeConfigForInjectTrafficProxy)
+		sb = sandbox.DeepCopy()
+		hasTrafficProxy := false
+		for _, r := range sb.Spec.Runtimes {
+			if r.Name == agentsv1alpha1.RuntimeConfigForInjectTrafficProxy {
+				hasTrafficProxy = true
+				break
+			}
+		}
+		if !hasTrafficProxy {
+			sb.Spec.Runtimes = append(sb.Spec.Runtimes, agentsv1alpha1.RuntimeConfig{
+				Name: agentsv1alpha1.RuntimeConfigForInjectTrafficProxy,
+			})
+		}
 	}
 
-	return doSidecarInjection(ctx, runtimes, pod, config.Data)
+	return doSidecarInjection(ctx, sb, pod, config.Data)
 }
 
 func shouldInjectRuntimes(sandbox *agentsv1alpha1.Sandbox, pod *corev1.Pod) bool {
