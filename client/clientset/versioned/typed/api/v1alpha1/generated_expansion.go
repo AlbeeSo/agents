@@ -30,3 +30,5 @@ type SandboxSetExpansion interface{}
 type SandboxTemplateExpansion interface{}
 
 type SandboxUpdateOpsExpansion interface{}
+
+type SecurityProfileExpansion interface{}
