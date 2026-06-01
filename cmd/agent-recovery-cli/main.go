@@ -52,7 +52,6 @@ import (
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/agent-runtime/storages"
 	"github.com/openkruise/agents/pkg/sandbox-manager/config"
-	"github.com/openkruise/agents/pkg/sandbox-manager/consts"
 	"github.com/openkruise/agents/pkg/sandbox-manager/infra/sandboxcr"
 	"github.com/openkruise/agents/pkg/servers/e2b/models"
 	"github.com/openkruise/agents/pkg/utils"
@@ -274,7 +273,7 @@ func resolveRuntimeURL(sbx *agentsv1alpha1.Sandbox) string {
 		return url
 	}
 	if ip := sbx.Status.PodInfo.PodIP; ip != "" {
-		return fmt.Sprintf("http://%s:%d", ip, consts.RuntimePort)
+		return fmt.Sprintf("http://%s:%d", ip, utils.RuntimePort)
 	}
 	return ""
 }

@@ -27,7 +27,6 @@ import (
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/identity"
 	"github.com/openkruise/agents/pkg/utils/runtime"
-	"github.com/openkruise/agents/pkg/utils/sandboxutils"
 )
 
 // SecurityTokenPropagator is the enterprise-side propagator function signature.
@@ -102,7 +101,7 @@ func WriteSecurityTokenToRuntime(ctx context.Context, sbx *agentsv1alpha1.Sandbo
 	// is invoked during claim and the runtime URL annotation is patched by the controller
 	// asynchronously; treating "not yet ready" as a soft skip avoids spurious claim
 	// failures.
-	if sandboxutils.GetRuntimeURL(sbx) == "" {
+	if runtime.GetRuntimeURL(sbx) == "" {
 		log.Info("runtime URL not present on sandbox, skipping security token write")
 		return nil
 	}

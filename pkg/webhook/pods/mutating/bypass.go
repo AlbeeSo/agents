@@ -9,7 +9,6 @@ import (
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/discovery"
 	"github.com/openkruise/agents/pkg/features"
-	"github.com/openkruise/agents/pkg/sandbox-manager/consts"
 	"github.com/openkruise/agents/pkg/utils"
 	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	"github.com/openkruise/agents/pkg/webhook/types"
@@ -69,7 +68,7 @@ func (h *PodBypassSandboxHandler) HandleCreate(ctx context.Context, req admissio
 }
 
 func (h *PodBypassSandboxHandler) SendResponse(ctx context.Context, pod *corev1.Pod, req admission.Request, response types.Response, err error) admission.Response {
-	log := logf.FromContext(ctx).V(consts.DebugLogLevel).WithValues("pod", klog.KObj(pod))
+	log := logf.FromContext(ctx).V(utils.DebugLogLevel).WithValues("pod", klog.KObj(pod))
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	}

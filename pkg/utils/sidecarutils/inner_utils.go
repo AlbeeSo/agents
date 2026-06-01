@@ -28,7 +28,6 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
-	"github.com/openkruise/agents/pkg/sandbox-manager/consts"
 	"github.com/openkruise/agents/pkg/utils"
 	trafficproxy "github.com/openkruise/agents/pkg/utils/sidecarutils/traffic-proxy"
 )
@@ -49,7 +48,7 @@ func InjectSandboxRuntimesUsingCache(ctx context.Context, sandbox *agentsv1alpha
 	}, config)
 	if err != nil {
 		if errors.IsNotFound(err) {
-			logger.V(consts.DebugLogLevel).Info("injection configuration configmap not found", "configmapKey",
+			logger.V(utils.DebugLogLevel).Info("injection configuration configmap not found", "configmapKey",
 				fmt.Sprintf("%s/%s", utils.DefaultSandboxDeployNamespace, SandboxInjectionConfigName))
 			return nil
 		}

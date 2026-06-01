@@ -33,7 +33,7 @@ import (
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/identity"
-	"github.com/openkruise/agents/pkg/utils/sandboxutils"
+	"github.com/openkruise/agents/pkg/utils/runtime"
 )
 
 // newSandboxWithRuntimeURL builds a minimal Sandbox CR carrying the runtime URL
@@ -174,7 +174,7 @@ func TestWriteSecurityTokenToRuntime(t *testing.T) {
 			// URL annotation are present and the token response carries an access token.
 			expectHit := tt.server != nil && sbx != nil && tt.tokenResp != nil &&
 				tt.tokenResp.AccessToken != "" &&
-				sandboxutils.GetRuntimeURL(sbx) != ""
+				runtime.GetRuntimeURL(sbx) != ""
 			if expectHit {
 				assert.Equal(t, int32(1), hits.Load(), "runtime files API should be called exactly once")
 				assert.Equal(t, expectedTokenFilePath(sbx), gotPath.Load(), "request path query must match the deterministic identity hash")
