@@ -6,13 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openkruise/agents/pkg/agent-runtime/storages"
-	"github.com/openkruise/agents/pkg/features"
-	"github.com/openkruise/agents/pkg/identity"
-	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
-	"github.com/openkruise/agents/pkg/utils/sidecarutils"
-	trafficproxy "github.com/openkruise/agents/pkg/utils/sidecarutils/traffic-proxy"
-
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,6 +14,12 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/openkruise/agents/pkg/agent-runtime/storages"
+	"github.com/openkruise/agents/pkg/features"
+	"github.com/openkruise/agents/pkg/identity"
+	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
+	"github.com/openkruise/agents/pkg/utils/sidecarutils"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/utils"
@@ -557,13 +556,11 @@ func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox,
 
 	// Ensure all registered CA bundle Secrets exist in the sandbox namespace
 	// before creating the pod. Whether a given spec is actually copied is
-	// decided by its CABundleSpec.EnabledFor predicate (e.g. the gateway CA
-	// spec is bound at controller startup to require the traffic-proxy runtime),
-	// so a missing source Secret only blocks creation when the spec applies.
-	// On ACS, even if the cluster-level kill switch is off, a sandbox may
-	// still opt into the enhanced traffic policy via its template annotation,
-	// in which case the gateway CA bundle must be ensured before pod creation.
-	if shouldInjectCABundles() || innerShouldInjectCABundles(box) {
+	// decided by its CABundleSpec.EnabledFor predicate, which is bound at
+	// controller startup via inner_ca_binding.go. The enterprise predicate
+	// OR-s the standard runtime check with the ACS annotation opt-in, so
+	// both paths are covered once the cluster-level gate allows entry.
+	if shouldInjectCABundles() {
 		if err := identity.EnsureAllCACerts(ctx, r.Client, box, box.Namespace); err != nil {
 			klog.ErrorS(err, "failed to ensure CA bundle secrets", "sandbox", klog.KObj(box))
 			return nil, err
@@ -590,22 +587,6 @@ func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox,
 	}
 	klog.InfoS("create pod success", "sandbox", klog.KObj(box), "Body", utils.DumpJson(pod))
 	return pod, nil
-}
-
-// innerShouldInjectCABundles is the per-sandbox opt-in switch on ACS for the
-// gateway CA bundle ensure/inject pipeline. When the sandbox template carries
-// the annotation `network.alibabacloud.com/network-policy-mode=enhanced-traffic-policy`,
-// the traffic-proxy sidecar will be injected and the gateway CA bundle must
-// also be ensured in the sandbox namespace, even if the cluster-level
-// SecurityIdentityProviderGate is disabled.
-
-// TODO: TemplateRef mode is out of scope; revisit when sandbox.Spec.TemplateRef
-// is allowed to opt into enhanced-traffic-policy.
-func innerShouldInjectCABundles(box *agentsv1alpha1.Sandbox) bool {
-	if box == nil || box.Spec.Template == nil {
-		return false
-	}
-	return box.Spec.Template.Annotations[trafficproxy.AnnotationTrafficProxy] == trafficproxy.ModeEnhancedTrafficPolicy
 }
 
 func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agentsv1alpha1.Sandbox, revision string) (*corev1.Pod, error) {
