@@ -62,6 +62,10 @@ func RegisterFieldIndexes(c cache.Cache) error {
 				return
 			}
 		}
+		// sandboxtemplate ownerReference
+		if err = c.IndexField(context.TODO(), &agentsv1alpha1.SandboxTemplate{}, IndexNameForOwnerRefUID, OwnerIndexFunc); err != nil {
+			return
+		}
 	})
 	return err
 }
