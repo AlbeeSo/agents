@@ -1,5 +1,5 @@
 /*
-Copyright 2025.
+Copyright 2026.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -28,19 +28,21 @@ const (
 type CommitPhase string
 
 const (
-	CommitPending   CommitPhase = "Pending"
-	CommitRunning   CommitPhase = "Running"
-	CommitSucceeded CommitPhase = "Succeeded"
-	CommitFailed    CommitPhase = "Failed"
+	CommitPhasePending   CommitPhase = "Pending"
+	CommitPhaseRunning   CommitPhase = "Running"
+	CommitPhaseSucceeded CommitPhase = "Succeeded"
+	CommitPhaseFailed    CommitPhase = "Failed"
 )
 
 type CommitConditionType string
 
 const (
-	ConditionTypeCommitContainer    CommitConditionType = "CommitContainer"
-	ConditionTypePullBaseImage      CommitConditionType = "PullBaseImage"
-	ConditionTypePushCommittedImage CommitConditionType = "PushCommittedImage"
-	ConditionTypeNotFound           CommitConditionType = "CommitNotFound"
+	// CommitConditionTypeCommitContainer indicates whether the container commit (snapshot) step succeeded.
+	CommitConditionTypeCommitContainer CommitConditionType = "CommitContainer"
+	// CommitConditionTypePullBaseImage is reserved for future use when incremental commit requires pulling a base image.
+	CommitConditionTypePullBaseImage CommitConditionType = "PullBaseImage"
+	// CommitConditionTypePushCommittedImage indicates whether the committed image push step succeeded.
+	CommitConditionTypePushCommittedImage CommitConditionType = "PushCommittedImage"
 )
 
 type CommitSpec struct {
@@ -56,26 +58,36 @@ type CommitSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="image is immutable"
 	Image string `json:"image"`
 
+	// SquashLayer is the max number of writable layers to keep after squashing.
+	// 0 means no squashing. Reserved for future implementation.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:default=0
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="squashLayer is immutable"
 	SquashLayer int32 `json:"squashLayer,omitempty"`
 
+	// TimeoutSeconds is the max duration (in seconds) for the commit job.
+	// Exceeded jobs are terminated and marked Failed. 0 means no timeout.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:default=0
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="timeoutSeconds is immutable"
 	TimeoutSeconds int32 `json:"timeoutSeconds,omitempty"`
 
+	// TtlAfterFinished is how long the Commit is retained after reaching a terminal phase.
+	// The controller auto-deletes the Commit once TTL expires. Nil means no auto-deletion.
 	// +kubebuilder:validation:Optional
-	Ttl *metav1.Duration `json:"ttl,omitempty"`
+	TtlAfterFinished *metav1.Duration `json:"ttl,omitempty"`
 
+	// RegistryAuth specifies credentials for pushing the committed image.
+	// If nil, credentials are resolved from namespace secrets or SA imagePullSecrets.
 	// +kubebuilder:validation:Optional
 	RegistryAuth *RegistryAuth `json:"registryAuth,omitempty"`
 }
 
 type RegistryAuth struct {
+	// Secrets is a list of dockerconfigjson Secret names in the same namespace.
 	// +kubebuilder:validation:Optional
 	Secrets []string `json:"secrets,omitempty"`
+	// Credentials is reserved for future use. Currently has no effect.
 	// +kubebuilder:validation:Optional
 	Credentials map[string]string `json:"credentials,omitempty"`
 }
@@ -108,7 +120,8 @@ type CommitStatus struct {
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:shortName=cmt
+// +kubebuilder:resource:path=commits,shortName=cmt
+// +kubebuilder:storageversion
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`,description="Current phase"
 // +kubebuilder:printcolumn:name="TTL",type=string,JSONPath=`.spec.ttl`,description="Time to live"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`,description="Age"
@@ -117,8 +130,10 @@ type Commit struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec CommitSpec `json:"spec,omitempty"`
+	// +required
+	Spec CommitSpec `json:"spec"`
 
+	// +optional
 	// +kubebuilder:default:={phase: Pending}
 	Status CommitStatus `json:"status,omitempty"`
 }

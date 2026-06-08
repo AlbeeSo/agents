@@ -68,18 +68,28 @@ spec:
                 - message: podName is immutable
                   rule: self == oldSelf
               registryAuth:
+                description: |-
+                  RegistryAuth specifies credentials for pushing the committed image.
+                  If nil, credentials are resolved from namespace secrets or SA imagePullSecrets.
                 properties:
                   credentials:
                     additionalProperties:
                       type: string
+                    description: Credentials is reserved for future use. Currently
+                      has no effect.
                     type: object
                   secrets:
+                    description: Secrets is a list of dockerconfigjson Secret names
+                      in the same namespace.
                     items:
                       type: string
                     type: array
                 type: object
               squashLayer:
                 default: 0
+                description: |-
+                  SquashLayer is the max number of writable layers to keep after squashing.
+                  0 means no squashing. Reserved for future implementation.
                 format: int32
                 type: integer
                 x-kubernetes-validations:
@@ -87,12 +97,18 @@ spec:
                   rule: self == oldSelf
               timeoutSeconds:
                 default: 0
+                description: |-
+                  TimeoutSeconds is the max duration (in seconds) for the commit job.
+                  Exceeded jobs are terminated and marked Failed. 0 means no timeout.
                 format: int32
                 type: integer
                 x-kubernetes-validations:
                 - message: timeoutSeconds is immutable
                   rule: self == oldSelf
               ttl:
+                description: |-
+                  TtlAfterFinished is how long the Commit is retained after reaching a terminal phase.
+                  The controller auto-deletes the Commit once TTL expires. Nil means no auto-deletion.
                 type: string
             required:
             - containerName
@@ -185,6 +201,8 @@ spec:
             required:
             - phase
             type: object
+        required:
+        - spec
         type: object
     served: true
     storage: true
