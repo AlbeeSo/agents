@@ -43,6 +43,7 @@ const (
 	CommitConditionTypePullBaseImage CommitConditionType = "PullBaseImage"
 	// CommitConditionTypePushCommittedImage indicates whether the committed image push step succeeded.
 	CommitConditionTypePushCommittedImage CommitConditionType = "PushCommittedImage"
+	CommitConditionTypeNotFound           CommitConditionType = "CommitNotFound"
 )
 
 type CommitSpec struct {

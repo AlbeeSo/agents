@@ -142,7 +142,7 @@ func (r *CommitReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 		return r.handleCommitDelete(ctx, &args, control)
 	}
 	// add finalizer
-	if commit.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(commit, agentsv1alpha1.CommitFinalizer) && (commit.Status.Phase != agentsv1alpha1.CommitSucceeded && commit.Status.Phase != agentsv1alpha1.CommitFailed) {
+	if commit.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(commit, agentsv1alpha1.CommitFinalizer) && (commit.Status.Phase != agentsv1alpha1.CommitPhaseSucceeded && commit.Status.Phase != agentsv1alpha1.CommitPhaseFailed) {
 		_, err = utils.PatchFinalizer(ctx, r.Client, commit, utils.AddFinalizerOpType, agentsv1alpha1.CommitFinalizer)
 		if err != nil {
 			return reconcile.Result{}, err
@@ -151,11 +151,11 @@ func (r *CommitReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	}
 
 	switch newStatus.Phase {
-	case "", agentsv1alpha1.CommitPending:
+	case "", agentsv1alpha1.CommitPhasePending:
 		return r.handleCommitCreate(ctx, &args, control)
-	case agentsv1alpha1.CommitRunning:
+	case agentsv1alpha1.CommitPhaseRunning:
 		return r.handleCommitRunning(ctx, &args, control)
-	case agentsv1alpha1.CommitSucceeded, agentsv1alpha1.CommitFailed:
+	case agentsv1alpha1.CommitPhaseSucceeded, agentsv1alpha1.CommitPhaseFailed:
 		return r.handleCommitTTL(ctx, &args, control)
 	}
 	return ctrl.Result{}, nil
@@ -168,7 +168,7 @@ func (r *CommitReconciler) handleCommitCreate(ctx context.Context, args *core.En
 	klog.InfoS("handleCommitCreate", "name", commit.Name, "namespace", commit.Namespace, "uid", commit.UID)
 	// if pod not found or delete
 	if pod == nil || pod.DeletionTimestamp != nil {
-		newStatus.Phase = agentsv1alpha1.CommitFailed
+		newStatus.Phase = agentsv1alpha1.CommitPhaseFailed
 		newStatus.StartTime = &now
 		newStatus.CompletionTime = &now
 		r.Recorder.Eventf(commit, corev1.EventTypeWarning, commitutil.EventCommitFailed, "Commit %s failed, pod %s not found or delete", commit.Name, commit.Spec.PodName)
@@ -211,13 +211,13 @@ func (r *CommitReconciler) handleCommitDelete(ctx context.Context, args *core.En
 func (r *CommitReconciler) handleCommitTTL(ctx context.Context, args *core.EnsureFuncArgs, control core.CommitControl) (ctrl.Result, error) {
 	commit := args.Commit
 	klog.InfoS("handleCommitTTL", "commit", klog.KObj(commit), "commitID", commit.Status.CommitID, "uid", commit.UID)
-	if commit.Spec.Ttl == nil {
+	if commit.Spec.TtlAfterFinished == nil {
 		return ctrl.Result{}, nil
 	}
 	if commit.Status.CompletionTime == nil {
 		return ctrl.Result{}, nil
 	}
-	ttl := commit.Spec.Ttl.Duration
+	ttl := commit.Spec.TtlAfterFinished.Duration
 	completionTime := commit.Status.CompletionTime.Time
 	timeSinceCompletion := time.Since(completionTime)
 	if timeSinceCompletion > ttl {

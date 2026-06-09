@@ -95,7 +95,7 @@ func (h *CommitValidatingHandler) validateCreate(ctx context.Context, commit *ag
 			continue
 		}
 		// check same container is done
-		if existingCommit.Status.Phase == agentsv1alpha1.CommitSucceeded || existingCommit.Status.Phase == agentsv1alpha1.CommitFailed {
+		if existingCommit.Status.Phase == agentsv1alpha1.CommitPhaseSucceeded || existingCommit.Status.Phase == agentsv1alpha1.CommitPhaseFailed {
 			continue
 		}
 		errList = append(errList, field.Invalid(fieldPath.Child("containerName"), commit.Spec.ContainerName, fmt.Sprintf("container has commit %s in progress", existingCommit.Name)))
@@ -143,13 +143,13 @@ func (h *CommitValidatingHandler) validatePod(ctx context.Context, commit *agent
 	}
 
 	// valid  ttl
-	if commit.Spec.Ttl != nil {
-		ttlDuration := commit.Spec.Ttl.Duration
+	if commit.Spec.TtlAfterFinished != nil {
+		ttlDuration := commit.Spec.TtlAfterFinished.Duration
 		if ttlDuration > h.MaxTtl {
-			errList = append(errList, field.Invalid(fieldPath.Child("ttl"), commit.Spec.Ttl, fmt.Sprintf("ttl cannot be greater than %s", h.MaxTtl)))
+			errList = append(errList, field.Invalid(fieldPath.Child("ttl"), commit.Spec.TtlAfterFinished, fmt.Sprintf("ttl cannot be greater than %s", h.MaxTtl)))
 		}
 		if ttlDuration < 0 {
-			errList = append(errList, field.Invalid(fieldPath.Child("ttl"), commit.Spec.Ttl, "ttl cannot be negative"))
+			errList = append(errList, field.Invalid(fieldPath.Child("ttl"), commit.Spec.TtlAfterFinished, "ttl cannot be negative"))
 		}
 	}
 	return errList

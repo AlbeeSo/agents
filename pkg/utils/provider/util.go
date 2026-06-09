@@ -58,9 +58,9 @@ func parseConditions(remoteCommit *client.DescribeCommitsResponseBodyCommits, co
 	}
 	stats.Status = *remoteCommit.Phase
 	stages := map[string]*StageTime{
-		string(agentsv1alpha1.ConditionTypePullBaseImage):      {},
-		string(agentsv1alpha1.ConditionTypeCommitContainer):    {},
-		string(agentsv1alpha1.ConditionTypePushCommittedImage): {},
+		string(agentsv1alpha1.CommitConditionTypePullBaseImage):      {},
+		string(agentsv1alpha1.CommitConditionTypeCommitContainer):    {},
+		string(agentsv1alpha1.CommitConditionTypePushCommittedImage): {},
 	}
 
 	var firstTime, lastTime time.Time
@@ -83,10 +83,10 @@ func parseConditions(remoteCommit *client.DescribeCommitsResponseBodyCommits, co
 
 		case "Success":
 			stage.End = t
-			if *cond.Type == string(agentsv1alpha1.ConditionTypeCommitContainer) && cond.Message != nil {
+			if *cond.Type == string(agentsv1alpha1.CommitConditionTypeCommitContainer) && cond.Message != nil {
 				stats.CommitImageSize, stats.CommitImageUsage = extractImageMetrics(*cond.Message)
 			}
-			if *cond.Type == string(agentsv1alpha1.ConditionTypePullBaseImage) && cond.Message != nil {
+			if *cond.Type == string(agentsv1alpha1.CommitConditionTypePullBaseImage) && cond.Message != nil {
 				stats.PullImageSize, stats.PullImageUsage = extractImageMetrics(*cond.Message)
 			}
 		case "Failed":

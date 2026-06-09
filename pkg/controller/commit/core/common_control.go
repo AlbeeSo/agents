@@ -77,14 +77,14 @@ func (r *commonControl) EnsureCommitRunning(ctx context.Context, args *EnsureFun
 		klog.ErrorS(err, "EnsureCommitRunning failed", "commit", klog.KObj(commit))
 		now := metav1.Now()
 		args.NewStatus.StartTime = &now
-		args.NewStatus.Phase = agentsapiv1alpha1.CommitFailed
+		args.NewStatus.Phase = agentsapiv1alpha1.CommitPhaseFailed
 		args.NewStatus.CompletionTime = &now
 		return requeueAfter, err
 	}
 	commitId := commit.Name
 	now := metav1.Now()
 	args.NewStatus.StartTime = &now
-	args.NewStatus.Phase = agentsapiv1alpha1.CommitRunning
+	args.NewStatus.Phase = agentsapiv1alpha1.CommitPhaseRunning
 	args.NewStatus.CommitID = commitId
 	return requeueAfter, nil
 }
@@ -100,7 +100,7 @@ func (r *commonControl) EnsureCommitUpdated(ctx context.Context, args *EnsureFun
 		if errors.IsNotFound(err) {
 			klog.InfoS("Job not found, deleting commit", "commit", klog.KObj(commit))
 			now := metav1.Now()
-			args.NewStatus.Phase = agentsapiv1alpha1.CommitFailed
+			args.NewStatus.Phase = agentsapiv1alpha1.CommitPhaseFailed
 			args.NewStatus.CompletionTime = &now
 			return requeueAfter, err
 		}
@@ -109,9 +109,9 @@ func (r *commonControl) EnsureCommitUpdated(ctx context.Context, args *EnsureFun
 	done, success := jobutil.IsJobCompleted(job)
 	klog.InfoS("job status", "job", klog.KObj(job), "commit", klog.KObj(commit), "success", success)
 	if done {
-		phase := agentsapiv1alpha1.CommitSucceeded
+		phase := agentsapiv1alpha1.CommitPhaseSucceeded
 		if !success {
-			phase = agentsapiv1alpha1.CommitFailed
+			phase = agentsapiv1alpha1.CommitPhaseFailed
 		}
 		condition := r.getLatestJobPodExitCode(ctx, commit)
 		if condition != nil {

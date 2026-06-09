@@ -82,13 +82,13 @@ func (r *acsControl) EnsureCommitRunning(ctx context.Context, args *EnsureFuncAr
 		if !retry {
 			r.Recorder.Eventf(commit, corev1.EventTypeWarning, commitutil.EventCommitFailed, "Failed to create commit %s", newErr.Error())
 			now := metav1.Now()
-			args.NewStatus.Phase = agentsapiv1alpha1.CommitFailed
+			args.NewStatus.Phase = agentsapiv1alpha1.CommitPhaseFailed
 			args.NewStatus.CompletionTime = &now
 			return requeueAfter, nil
 		}
 		return requeueAfter, err
 	}
-	args.NewStatus.Phase = agentsapiv1alpha1.CommitRunning
+	args.NewStatus.Phase = agentsapiv1alpha1.CommitPhaseRunning
 	args.NewStatus.CommitID = commitId
 	now := metav1.Now()
 	args.NewStatus.StartTime = &now
@@ -105,14 +105,14 @@ func (r *acsControl) EnsureCommitUpdated(ctx context.Context, args *EnsureFuncAr
 		if !retry {
 			r.Recorder.Eventf(commit, corev1.EventTypeWarning, commitutil.EventCommitFailed, "Failed to get commit %s", newErr.Error())
 			now := metav1.Now()
-			args.NewStatus.Phase = agentsapiv1alpha1.CommitFailed
+			args.NewStatus.Phase = agentsapiv1alpha1.CommitPhaseFailed
 			args.NewStatus.CompletionTime = &now
 			return requeueAfter, nil
 		}
 		return requeueAfter, err
 	}
 	args.NewStatus = &remoteCommit.Status
-	if remoteCommit.Status.Phase == agentsapiv1alpha1.CommitRunning {
+	if remoteCommit.Status.Phase == agentsapiv1alpha1.CommitPhaseRunning {
 		return defaultCommitPollInterval, nil
 	}
 	return requeueAfter, nil

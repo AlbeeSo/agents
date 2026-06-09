@@ -104,7 +104,7 @@ func TestReconcile(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitPending,
+					Phase: agentsv1alpha1.CommitPhasePending,
 				},
 			},
 			pod: &corev1.Pod{
@@ -132,7 +132,7 @@ func TestReconcile(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitPending,
+					Phase: agentsv1alpha1.CommitPhasePending,
 				},
 			},
 			expectedResult: ctrl.Result{},
@@ -153,7 +153,7 @@ func TestReconcile(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase:    agentsv1alpha1.CommitSucceeded,
+					Phase:    agentsv1alpha1.CommitPhaseSucceeded,
 					CommitID: "test-commit-id",
 				},
 			},
@@ -240,7 +240,7 @@ func TestHandleCommitCreate(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitPending,
+					Phase: agentsv1alpha1.CommitPhasePending,
 				},
 			},
 			control:        &mockCommitControl{},
@@ -270,7 +270,7 @@ func TestHandleCommitCreate(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitPending,
+					Phase: agentsv1alpha1.CommitPhasePending,
 				},
 			},
 			control:        &mockCommitControl{},
@@ -299,7 +299,7 @@ func TestHandleCommitCreate(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitPending,
+					Phase: agentsv1alpha1.CommitPhasePending,
 				},
 			},
 			control: &mockCommitControl{
@@ -332,7 +332,7 @@ func TestHandleCommitCreate(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitPending,
+					Phase: agentsv1alpha1.CommitPhasePending,
 				},
 			},
 			control: &mockCommitControl{
@@ -413,7 +413,7 @@ func TestHandleCommitRunning(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase:    agentsv1alpha1.CommitRunning,
+					Phase:    agentsv1alpha1.CommitPhaseRunning,
 					CommitID: "test-commit-id",
 				},
 			},
@@ -438,7 +438,7 @@ func TestHandleCommitRunning(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase:    agentsv1alpha1.CommitRunning,
+					Phase:    agentsv1alpha1.CommitPhaseRunning,
 					CommitID: "test-commit-id",
 				},
 			},
@@ -512,7 +512,7 @@ func TestHandleCommitTTL(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitSucceeded,
+					Phase: agentsv1alpha1.CommitPhaseSucceeded,
 				},
 			},
 			expectedResult: ctrl.Result{},
@@ -529,10 +529,10 @@ func TestHandleCommitTTL(t *testing.T) {
 					PodName:       "test-pod",
 					ContainerName: "test-container",
 					Image:         "test-image",
-					Ttl:           &metav1.Duration{Duration: 1 * time.Hour},
+					TtlAfterFinished: &metav1.Duration{Duration: 1 * time.Hour},
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitSucceeded,
+					Phase: agentsv1alpha1.CommitPhaseSucceeded,
 				},
 			},
 			expectedResult: ctrl.Result{},
@@ -549,10 +549,10 @@ func TestHandleCommitTTL(t *testing.T) {
 					PodName:       "test-pod",
 					ContainerName: "test-container",
 					Image:         "test-image",
-					Ttl:           &metav1.Duration{Duration: 1 * time.Hour},
+					TtlAfterFinished: &metav1.Duration{Duration: 1 * time.Hour},
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase:          agentsv1alpha1.CommitSucceeded,
+					Phase:          agentsv1alpha1.CommitPhaseSucceeded,
 					CompletionTime: &metav1.Time{Time: time.Now().Add(-30 * time.Minute)},
 				},
 			},
@@ -570,10 +570,10 @@ func TestHandleCommitTTL(t *testing.T) {
 					PodName:       "test-pod",
 					ContainerName: "test-container",
 					Image:         "test-image",
-					Ttl:           &metav1.Duration{Duration: 1 * time.Hour},
+					TtlAfterFinished: &metav1.Duration{Duration: 1 * time.Hour},
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase:          agentsv1alpha1.CommitSucceeded,
+					Phase:          agentsv1alpha1.CommitPhaseSucceeded,
 					CompletionTime: &metav1.Time{Time: time.Now().Add(-2 * time.Hour)},
 				},
 			},
@@ -659,7 +659,7 @@ func TestHandleCommitDelete(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitFailed,
+					Phase: agentsv1alpha1.CommitPhaseFailed,
 				},
 			},
 			control:        &mockCommitControl{},
@@ -681,7 +681,7 @@ func TestHandleCommitDelete(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase:    agentsv1alpha1.CommitSucceeded,
+					Phase:    agentsv1alpha1.CommitPhaseSucceeded,
 					CommitID: "test-commit-id",
 				},
 			},
@@ -708,7 +708,7 @@ func TestHandleCommitDelete(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase:    agentsv1alpha1.CommitSucceeded,
+					Phase:    agentsv1alpha1.CommitPhaseSucceeded,
 					CommitID: "test-commit-id",
 				},
 			},
@@ -767,7 +767,7 @@ func TestUpdateCommitStatus(t *testing.T) {
 			Namespace: "default",
 		},
 		Status: agentsv1alpha1.CommitStatus{
-			Phase: agentsv1alpha1.CommitPending,
+			Phase: agentsv1alpha1.CommitPhasePending,
 		},
 	}
 
@@ -783,7 +783,7 @@ func TestUpdateCommitStatus(t *testing.T) {
 
 	// Test updating with different status
 	newStatus := agentsv1alpha1.CommitStatus{
-		Phase: agentsv1alpha1.CommitRunning,
+		Phase: agentsv1alpha1.CommitPhaseRunning,
 	}
 
 	err := reconciler.updateCommitStatus(context.Background(), newStatus, commit)
@@ -792,12 +792,12 @@ func TestUpdateCommitStatus(t *testing.T) {
 
 	// Test with an already existing commit in the client with updated status
 	commitWithNewStatus := commit.DeepCopy()
-	commitWithNewStatus.Status.Phase = agentsv1alpha1.CommitRunning
+	commitWithNewStatus.Status.Phase = agentsv1alpha1.CommitPhaseRunning
 
 	// Just test that the function can be called without error for a commit that has the same status (no update needed)
 	// This should return early due to reflect.DeepEqual
 	sameStatus := agentsv1alpha1.CommitStatus{
-		Phase: agentsv1alpha1.CommitPending, // same as original
+		Phase: agentsv1alpha1.CommitPhasePending, // same as original
 	}
 
 	err = reconciler.updateCommitStatus(context.Background(), sameStatus, commit)
@@ -831,7 +831,7 @@ func TestFinalizerLogic(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitPending,
+					Phase: agentsv1alpha1.CommitPhasePending,
 				},
 			},
 			pod: &corev1.Pod{
@@ -860,7 +860,7 @@ func TestFinalizerLogic(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitPending,
+					Phase: agentsv1alpha1.CommitPhasePending,
 				},
 			},
 			pod: &corev1.Pod{
@@ -888,7 +888,7 @@ func TestFinalizerLogic(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitSucceeded,
+					Phase: agentsv1alpha1.CommitPhaseSucceeded,
 				},
 			},
 			pod: &corev1.Pod{
@@ -916,7 +916,7 @@ func TestFinalizerLogic(t *testing.T) {
 					Image:         "test-image",
 				},
 				Status: agentsv1alpha1.CommitStatus{
-					Phase: agentsv1alpha1.CommitFailed,
+					Phase: agentsv1alpha1.CommitPhaseFailed,
 				},
 			},
 			pod: &corev1.Pod{
@@ -981,8 +981,8 @@ func TestFinalizerLogic(t *testing.T) {
 			assert.NoError(t, err)
 
 			hasFinalizer := controllerutil.ContainsFinalizer(updatedCommit, agentsv1alpha1.CommitFinalizer)
-			if tt.commit.Status.Phase == agentsv1alpha1.CommitPending ||
-				tt.commit.Status.Phase == agentsv1alpha1.CommitRunning {
+			if tt.commit.Status.Phase == agentsv1alpha1.CommitPhasePending ||
+				tt.commit.Status.Phase == agentsv1alpha1.CommitPhaseRunning {
 				if len(tt.commit.Finalizers) == 0 {
 					assert.True(t, hasFinalizer, "Finalizer should be added for pending/running commits without finalizer")
 				} else {

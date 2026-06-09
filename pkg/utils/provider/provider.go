@@ -133,7 +133,7 @@ func (p *PlmProvider) DescribeCommit(ctx context.Context, commit *agentsv1alpha1
 	}
 	if remoteCommit == nil {
 		// complete phase
-		commitCopy.Status.Phase = agentsv1alpha1.CommitFailed
+		commitCopy.Status.Phase = agentsv1alpha1.CommitPhaseFailed
 		now := metav1.Now()
 		commitCopy.Status.CompletionTime = &now
 		commitCopy.Status.Conditions = commitutil.MergeConditions(commitCopy.Status.Conditions, []metav1.Condition{
@@ -141,8 +141,8 @@ func (p *PlmProvider) DescribeCommit(ctx context.Context, commit *agentsv1alpha1
 				LastTransitionTime: now,
 				Message:            "Commit not found",
 				Status:             metav1.ConditionFalse,
-				Type:               string(agentsv1alpha1.ConditionTypeNotFound),
-				Reason:             string(agentsv1alpha1.ConditionTypeNotFound),
+				Type:               string(agentsv1alpha1.CommitConditionTypeNotFound),
+				Reason:             string(agentsv1alpha1.CommitConditionTypeNotFound),
 			},
 		})
 		return commitCopy, nil
@@ -152,7 +152,7 @@ func (p *PlmProvider) DescribeCommit(ctx context.Context, commit *agentsv1alpha1
 	for index, cs := range remoteCommit.Conditions {
 		recordTime := commitutil.StringToMetaV1Time(*cs.RecordTime)
 		reason := commitutil.ConvertConditionType(*cs.Type, *cs.Status)
-		complete := (*remoteCommit.Phase == string(agentsv1alpha1.CommitSucceeded)) || (*remoteCommit.Phase == string(agentsv1alpha1.CommitFailed))
+		complete := (*remoteCommit.Phase == string(agentsv1alpha1.CommitPhaseSucceeded)) || (*remoteCommit.Phase == string(agentsv1alpha1.CommitPhaseFailed))
 		if complete && index == len(remoteCommit.Conditions)-1 {
 			completeTime = &recordTime
 		}
@@ -174,7 +174,7 @@ func (p *PlmProvider) DescribeCommit(ctx context.Context, commit *agentsv1alpha1
 	if completeTime != nil {
 		commitCopy.Status.CompletionTime = completeTime
 	}
-	if commitCopy.Status.Phase == agentsv1alpha1.CommitSucceeded || commitCopy.Status.Phase == agentsv1alpha1.CommitFailed {
+	if commitCopy.Status.Phase == agentsv1alpha1.CommitPhaseSucceeded || commitCopy.Status.Phase == agentsv1alpha1.CommitPhaseFailed {
 		log := parseConditions(remoteCommit, commitCopy)
 		klog.Info(log.Messages())
 		if commitCopy.Status.CompletionTime == nil {

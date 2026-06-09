@@ -71,8 +71,8 @@ func (h *CommitDefaulter) Handle(ctx context.Context, req admission.Request) adm
 		klog.InfoS("Failed to get pod", "pod", obj.Spec.PodName)
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	if obj.Spec.Ttl == nil {
-		obj.Spec.Ttl = &metav1.Duration{Duration: h.DefaultTTL}
+	if obj.Spec.TtlAfterFinished == nil {
+		obj.Spec.TtlAfterFinished = &metav1.Duration{Duration: h.DefaultTTL}
 	}
 	if obj.Annotations[utils.PodAnnotationAcsInstanceId] == "" {
 		if obj.Annotations == nil {
