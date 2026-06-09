@@ -41,6 +41,7 @@ ORIGIN_REMOTE="origin"
 MASTER_BRANCH="master"
 DEVELOP_BRANCH="develop"
 
+LAST_SYNC_FILE="$(cd "$(dirname "$0")" && pwd)/.last-sync-master"
 ORIGINAL_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD)
 
 cleanup() {
@@ -65,11 +66,24 @@ else
 fi
 
 # ----------------------------------------------------------------
-# Step 2: Find new commits on master not in develop
+# Step 2: Find new commits on master since last sync
 # ----------------------------------------------------------------
 echo ""
-echo "==> Step 2: 查找 master 上新增的 commits（不在 develop 中）"
-COMMITS=$(git log "${ORIGIN_REMOTE}/${DEVELOP_BRANCH}...${MASTER_BRANCH}" --oneline --reverse --no-merges --cherry-pick --right-only)
+echo "==> Step 2: 查找 master 上自上次同步以来的新 commits"
+
+if [[ ! -f "${LAST_SYNC_FILE}" ]]; then
+    echo "    ❌ 未找到 ${LAST_SYNC_FILE}，请先创建该文件并写入上次同步的 master commit hash。"
+    exit 1
+fi
+
+LAST_SYNC=$(tr -d '[:space:]' < "${LAST_SYNC_FILE}")
+if ! git cat-file -e "${LAST_SYNC}" 2>/dev/null; then
+    echo "    ❌ ${LAST_SYNC_FILE} 中的 commit hash (${LAST_SYNC}) 无效。"
+    exit 1
+fi
+echo "    上次同步点: $(git log --oneline -1 "${LAST_SYNC}")"
+
+COMMITS=$(git log "${LAST_SYNC}..${MASTER_BRANCH}" --oneline --reverse --no-merges)
 
 if [[ -z "${COMMITS}" ]]; then
     echo "    没有需要同步的新 commits，已是最新状态。"
@@ -106,7 +120,7 @@ fi
 
 git checkout -b "${SYNC_BRANCH}" "${ORIGIN_REMOTE}/${DEVELOP_BRANCH}"
 
-COMMIT_HASHES=$(git log "${ORIGIN_REMOTE}/${DEVELOP_BRANCH}...${MASTER_BRANCH}" --reverse --no-merges --cherry-pick --right-only --format="%H")
+COMMIT_HASHES=$(git log "${LAST_SYNC}..${MASTER_BRANCH}" --reverse --no-merges --format="%H")
 CURRENT=0
 
 echo "${COMMIT_HASHES}" | while IFS= read -r hash; do
@@ -135,6 +149,10 @@ done
 echo ""
 echo "==> Step 4: 推送 ${SYNC_BRANCH} 并创建 MR"
 git push -u "${ORIGIN_REMOTE}" "${SYNC_BRANCH}"
+
+MASTER_HEAD=$(git rev-parse "${MASTER_BRANCH}")
+echo "${MASTER_HEAD}" > "${LAST_SYNC_FILE}"
+echo "    已更新 ${LAST_SYNC_FILE} -> ${MASTER_HEAD}"
 
 if command -v a1 &>/dev/null; then
     echo ""
