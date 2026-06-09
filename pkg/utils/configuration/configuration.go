@@ -17,19 +17,17 @@ limitations under the License.
 package configuration
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"k8s.io/klog/v2"
 )
 
 const (
 	SandboxConfigurationDir = "/configuration"
 
-	SandboxResumeAcsPodPersistentContentKey = "sandbox.resume.acs.pod.persistent.content.json"
+	SandboxResumePodPersistentContentKey = "sandbox.resume.pod.persistent.content.json"
 )
 
 type ConfigurationObject struct {
@@ -42,57 +40,53 @@ var (
 
 	objs = []ConfigurationObject{
 		{
-			Key:    SandboxResumeAcsPodPersistentContentKey,
-			Object: &SandboxResumeAcsPodPersistentContent{},
+			Key:    SandboxResumePodPersistentContentKey,
+			Object: &SandboxResumePodPersistentContent{},
 		},
 	}
 )
 
 func init() {
-	logger := logf.FromContext(context.TODO())
 	for i := range objs {
 		obj := objs[i]
 		filePath := filepath.Join(SandboxConfigurationDir, obj.Key)
 		data, err := os.ReadFile(filePath)
 		if err != nil {
-			fmt.Println(fmt.Sprintf("read file(%s) failed: %s", filePath, err.Error()))
-			logger.Error(err, "read file failed", "file", filePath)
+			klog.ErrorS(err, "read file failed", "file", filePath)
 			continue
 		}
 		err = json.Unmarshal(data, obj.Object)
 		if err != nil {
-			fmt.Println(fmt.Sprintf("read file(%s) failed: %s", filePath, err.Error()))
-			logger.Error(err, "Unmarshal failed", "file", filePath, "data", string(data))
+			klog.ErrorS(err, "Unmarshal failed", "file", filePath, "data", string(data))
 			continue
 		}
-		sandboxConfigurations[SandboxResumeAcsPodPersistentContentKey] = obj.Object
-		logger.Info("read configuration file success", "file", filePath)
-		fmt.Println(fmt.Sprintf("read file(%s) success", filePath))
+		sandboxConfigurations[SandboxResumePodPersistentContentKey] = obj.Object
+		klog.InfoS("read configuration file success", "file", filePath)
 	}
 }
 
-// SandboxResumeAcsPodPersistentContent record Pod configurations to be restored during resuming acs Pod.
-type SandboxResumeAcsPodPersistentContent struct {
+// SandboxResumePodPersistentContent record Pod configurations to be restored during resuming acs Pod.
+type SandboxResumePodPersistentContent struct {
 	AnnotationKeys []string `json:"annotationKeys"`
 	LabelKeys      []string `json:"labelKeys"`
 }
 
-func GetSandboxResumeAcsPodPersistentContent() *SandboxResumeAcsPodPersistentContent {
+func GetSandboxResumePodPersistentContent() *SandboxResumePodPersistentContent {
 	for key, obj := range sandboxConfigurations {
-		if key == SandboxResumeAcsPodPersistentContentKey {
-			content := obj.(*SandboxResumeAcsPodPersistentContent)
+		if key == SandboxResumePodPersistentContentKey {
+			content := obj.(*SandboxResumePodPersistentContent)
 			return content
 		}
 	}
 	return nil
 }
 
-// SetSandboxResumeAcsPodPersistentContentForTest sets the configuration for testing purposes.
+// SetSandboxResumePodPersistentContentForTest sets the configuration for testing purposes.
 // This function should only be used in tests.
-func SetSandboxResumeAcsPodPersistentContentForTest(content *SandboxResumeAcsPodPersistentContent) {
+func SetSandboxResumePodPersistentContentForTest(content *SandboxResumePodPersistentContent) {
 	if content == nil {
-		delete(sandboxConfigurations, SandboxResumeAcsPodPersistentContentKey)
+		delete(sandboxConfigurations, SandboxResumePodPersistentContentKey)
 	} else {
-		sandboxConfigurations[SandboxResumeAcsPodPersistentContentKey] = content
+		sandboxConfigurations[SandboxResumePodPersistentContentKey] = content
 	}
 }

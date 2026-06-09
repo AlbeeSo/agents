@@ -11,8 +11,8 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// TestGetSandboxResumeAcsPodPersistentContent tests the retrieval of sandbox resume configuration
-func TestGetSandboxResumeAcsPodPersistentContent(t *testing.T) {
+// TestGetSandboxResumePodPersistentContent tests the retrieval of sandbox resume configuration
+func TestGetSandboxResumePodPersistentContent(t *testing.T) {
 	// Create temporary directory for testing
 	tempDir := t.TempDir()
 
@@ -22,7 +22,7 @@ func TestGetSandboxResumeAcsPodPersistentContent(t *testing.T) {
 	// Define test case structure
 	type testCase struct {
 		name          string
-		configContent *SandboxResumeAcsPodPersistentContent
+		configContent *SandboxResumePodPersistentContent
 		expectNil     bool
 		description   string
 	}
@@ -31,7 +31,7 @@ func TestGetSandboxResumeAcsPodPersistentContent(t *testing.T) {
 	testCases := []testCase{
 		{
 			name: "valid configuration with all fields",
-			configContent: &SandboxResumeAcsPodPersistentContent{
+			configContent: &SandboxResumePodPersistentContent{
 				AnnotationKeys: []string{
 					"ProviderCreate",
 					"alibabacloud.com/cpu-vendors",
@@ -55,7 +55,7 @@ func TestGetSandboxResumeAcsPodPersistentContent(t *testing.T) {
 		},
 		{
 			name: "configuration with empty slices",
-			configContent: &SandboxResumeAcsPodPersistentContent{
+			configContent: &SandboxResumePodPersistentContent{
 				AnnotationKeys: []string{},
 				LabelKeys:      []string{},
 			},
@@ -69,7 +69,7 @@ func TestGetSandboxResumeAcsPodPersistentContent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// If we want to test with a valid config file, create it
 			if tc.configContent != nil {
-				configPath := filepath.Join(tempDir, SandboxResumeAcsPodPersistentContentKey)
+				configPath := filepath.Join(tempDir, SandboxResumePodPersistentContentKey)
 				jsonData, err := json.Marshal(tc.configContent)
 				if err != nil {
 					t.Fatalf("Failed to marshal test configuration: %v", err)
@@ -81,7 +81,7 @@ func TestGetSandboxResumeAcsPodPersistentContent(t *testing.T) {
 				}
 			} else {
 				// Ensure the config file doesn't exist
-				configPath := filepath.Join(tempDir, SandboxResumeAcsPodPersistentContentKey)
+				configPath := filepath.Join(tempDir, SandboxResumePodPersistentContentKey)
 				os.Remove(configPath)
 			}
 
@@ -89,7 +89,7 @@ func TestGetSandboxResumeAcsPodPersistentContent(t *testing.T) {
 			loadConfigurationFromDir(tempDir)
 
 			// Call the function under test
-			result := GetSandboxResumeAcsPodPersistentContent()
+			result := GetSandboxResumePodPersistentContent()
 
 			// Validate results based on expectations
 			if tc.expectNil {
@@ -116,7 +116,7 @@ func TestInvalidJSONInConfiguration(t *testing.T) {
 	sandboxConfigurations = make(map[string]interface{})
 
 	// Create a configuration file with truly invalid JSON
-	configPath := filepath.Join(tempDir, SandboxResumeAcsPodPersistentContentKey)
+	configPath := filepath.Join(tempDir, SandboxResumePodPersistentContentKey)
 	invalidJSON := []byte(`{ "annotationKeys": "invalid", "labelKeys": "invalid" }`) // Type mismatch
 	err := os.WriteFile(configPath, invalidJSON, 0644)
 	if err != nil {
@@ -127,7 +127,7 @@ func TestInvalidJSONInConfiguration(t *testing.T) {
 	loadConfigurationFromDir(tempDir)
 
 	// Function should return nil since JSON is invalid
-	result := GetSandboxResumeAcsPodPersistentContent()
+	result := GetSandboxResumePodPersistentContent()
 	if result != nil {
 		t.Errorf("Expected nil result due to invalid JSON, but got: %+v", *result)
 	}
@@ -142,12 +142,12 @@ func TestMultipleConfigurationFiles(t *testing.T) {
 	sandboxConfigurations = make(map[string]interface{})
 
 	// Create valid configuration
-	configContent := &SandboxResumeAcsPodPersistentContent{
+	configContent := &SandboxResumePodPersistentContent{
 		AnnotationKeys: []string{"test.annotation"},
 		LabelKeys:      []string{"test.label"},
 	}
 
-	configPath := filepath.Join(tempDir, SandboxResumeAcsPodPersistentContentKey)
+	configPath := filepath.Join(tempDir, SandboxResumePodPersistentContentKey)
 	jsonData, err := json.Marshal(configContent)
 	if err != nil {
 		t.Fatalf("Failed to marshal test configuration: %v", err)
@@ -162,7 +162,7 @@ func TestMultipleConfigurationFiles(t *testing.T) {
 	loadConfigurationFromDir(tempDir)
 
 	// Verify that the configuration was loaded correctly
-	result := GetSandboxResumeAcsPodPersistentContent()
+	result := GetSandboxResumePodPersistentContent()
 	if result == nil {
 		t.Error("Expected non-nil result, but got nil")
 	} else if !reflect.DeepEqual(result, configContent) {
@@ -183,8 +183,8 @@ func loadConfigurationFromDir(configDir string) {
 
 		// Create a new instance of the object type for each initialization
 		switch obj.Key {
-		case SandboxResumeAcsPodPersistentContentKey:
-			newObj := &SandboxResumeAcsPodPersistentContent{}
+		case SandboxResumePodPersistentContentKey:
+			newObj := &SandboxResumePodPersistentContent{}
 			obj.Object = newObj
 		}
 
