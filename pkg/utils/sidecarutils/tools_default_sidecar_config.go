@@ -110,6 +110,11 @@ func generateDefaultCSISidecar(csiSidecarImage, regionID string) corev1.Containe
 				Name:      "ossfs-metrics-dir",
 				MountPath: "/host/var/run/ossfs",
 			},
+			{
+				Name:             "nas-subpath-dir",
+				MountPath:        "/csi-plugins/nasplugin.csi.alibabacloud.com/",
+				MountPropagation: &bidirection,
+			},
 		},
 	}
 	return csiContainer
@@ -168,6 +173,11 @@ func generateDefaultCSIAgentSidecar(csiAgentSidecarImage string) corev1.Containe
 			{
 				Name:      "run-cnfs",
 				MountPath: "/run/cnfs",
+			},
+			{
+				Name:             "nas-subpath-dir",
+				MountPath:        "/csi-plugins/nasplugin.csi.alibabacloud.com/",
+				MountPropagation: &bidirection,
 			},
 		},
 	}
@@ -238,6 +248,12 @@ func generateDefaultVolumes() []corev1.Volume {
 		},
 		{
 			Name: "csi-agent-config",
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
+			},
+		},
+		{
+			Name: "nas-subpath-dir",
 			VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},

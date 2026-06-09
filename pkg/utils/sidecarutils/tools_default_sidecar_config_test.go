@@ -39,7 +39,7 @@ func TestGenerateDefaultCSISidecar(t *testing.T) {
 				"--feature-gates=AlinasMountProxy=true",
 			},
 			expectedEnvCount:      6,
-			expectedVolumeMounts:  6,
+			expectedVolumeMounts:  7,
 			expectedCPULimit:      "500m",
 			expectedMemoryLimit:   "1Gi",
 			expectedCPURequest:    "100m",
@@ -60,7 +60,7 @@ func TestGenerateDefaultCSISidecar(t *testing.T) {
 				"--feature-gates=AlinasMountProxy=true",
 			},
 			expectedEnvCount:      6,
-			expectedVolumeMounts:  6,
+			expectedVolumeMounts:  7,
 			expectedCPULimit:      "500m",
 			expectedMemoryLimit:   "1Gi",
 			expectedCPURequest:    "100m",
@@ -155,7 +155,7 @@ func TestGenerateDefaultCSIAgentSidecar(t *testing.T) {
 				"--v=4",
 			},
 			expectedEnvCount:     1,
-			expectedVolumeMounts: 5, // mount-root, cgroup-net-cls, csi-agent-config(x2), run-cnfs
+			expectedVolumeMounts: 6, // mount-root, cgroup-net-cls, csi-agent-config(x2), run-cnfs, nas-subpath-dir
 		},
 	}
 
@@ -221,6 +221,7 @@ func TestGenerateDefaultVolumes(t *testing.T) {
 		"efc-metrics-dir":   false,
 		"ossfs-metrics-dir": false,
 		"csi-agent-config":  false,
+		"nas-subpath-dir":   false,
 	}
 
 	if len(volumes) != len(expectedVolumes) {
