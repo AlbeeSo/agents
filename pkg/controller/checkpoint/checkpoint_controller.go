@@ -116,8 +116,9 @@ func (r *CheckpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		klog.V(4).InfoS("Reconcile finished", "namespace", req.Namespace, "name", req.Name, "elapsed", time.Since(start), "err", err)
 	}()
 
-	// add finalizer
-	if checkpoint.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(checkpoint, agentsv1alpha1.CheckpointFinalizer) {
+	// add finalizer (skip for pod-info checkpoints which have no external resources to clean up)
+	if checkpoint.Labels[agentsv1alpha1.CheckpointLabelType] != agentsv1alpha1.CheckpointTypePodInfo &&
+		checkpoint.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(checkpoint, agentsv1alpha1.CheckpointFinalizer) {
 		_, err = utils.PatchFinalizer(ctx, r.Client, checkpoint, utils.AddFinalizerOpType, agentsv1alpha1.CheckpointFinalizer)
 		if err != nil {
 			klog.ErrorS(err, "update checkpoint finalizer failed", "checkpoint", klog.KObj(checkpoint))
@@ -130,13 +131,23 @@ func (r *CheckpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	newStatus.ObservedGeneration = checkpoint.Generation
 
 	// fetch pod
+	podName := ""
+	if checkpoint.Spec.PodName != nil {
+		podName = *checkpoint.Spec.PodName
+	} else if checkpoint.Spec.SandboxName != nil {
+		podName = *checkpoint.Spec.SandboxName
+	}
 	pod := &corev1.Pod{}
-	err = r.Get(ctx, client.ObjectKey{Namespace: checkpoint.Namespace, Name: *checkpoint.Spec.PodName}, pod)
-	if err != nil && !errors.IsNotFound(err) {
-		klog.ErrorS(err, "get pod failed", "namespace", checkpoint.Namespace, "name", *checkpoint.Spec.PodName)
-		return reconcile.Result{}, err
-	} else if errors.IsNotFound(err) {
+	if podName == "" {
 		pod = nil
+	} else {
+		err = r.Get(ctx, client.ObjectKey{Namespace: checkpoint.Namespace, Name: podName}, pod)
+		if err != nil && !errors.IsNotFound(err) {
+			klog.ErrorS(err, "get pod failed", "namespace", checkpoint.Namespace, "name", podName)
+			return reconcile.Result{}, err
+		} else if errors.IsNotFound(err) {
+			pod = nil
+		}
 	}
 
 	// get control
@@ -178,7 +189,7 @@ func (r *CheckpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if pod == nil {
 			newStatus.Phase = agentsv1alpha1.CheckpointFailed
 			newStatus.CompletionTime = &now
-			newStatus.Message = fmt.Sprintf("Pod(%s/%s) Not Found", checkpoint.Namespace, *checkpoint.Spec.PodName)
+			newStatus.Message = fmt.Sprintf("Pod(%s/%s) Not Found", checkpoint.Namespace, podName)
 			r.Recorder.Eventf(checkpoint, corev1.EventTypeWarning, "CheckpointFailed", newStatus.Message)
 			return ctrl.Result{}, r.updateCheckpointStatus(ctx, *newStatus, checkpoint)
 		} else if !pod.DeletionTimestamp.IsZero() {
@@ -186,6 +197,14 @@ func (r *CheckpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			newStatus.CompletionTime = &now
 			newStatus.Message = "Can't checkpoint Pod which is currently being deleted."
 			r.Recorder.Eventf(checkpoint, corev1.EventTypeWarning, "CheckpointFailed", newStatus.Message)
+			return ctrl.Result{}, r.updateCheckpointStatus(ctx, *newStatus, checkpoint)
+		}
+		// Pod-info checkpoints: build delta and succeed immediately
+		if checkpoint.Labels[agentsv1alpha1.CheckpointLabelType] == agentsv1alpha1.CheckpointTypePodInfo {
+			if err := r.ensurePodInfoCheckpoint(ctx, checkpoint, pod, newStatus); err != nil {
+				klog.ErrorS(err, "ensurePodInfoCheckpoint failed", "checkpoint", klog.KObj(checkpoint))
+				return ctrl.Result{}, err
+			}
 			return ctrl.Result{}, r.updateCheckpointStatus(ctx, *newStatus, checkpoint)
 		}
 		// create checkpoint
@@ -203,7 +222,7 @@ func (r *CheckpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 		if newStatus.Phase == agentsv1alpha1.CheckpointSucceeded {
-			r.Recorder.Eventf(checkpoint, corev1.EventTypeNormal, "CheckpointSuccess", "Checkpoint Pod(%s) Success", *checkpoint.Spec.PodName)
+			r.Recorder.Eventf(checkpoint, corev1.EventTypeNormal, "CheckpointSuccess", "Checkpoint Pod(%s) Success", podName)
 		}
 		return ctrl.Result{RequeueAfter: requeueAfter}, r.updateCheckpointStatus(ctx, *newStatus, checkpoint)
 
@@ -244,4 +263,46 @@ func (r *CheckpointReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("checkpoint").
 		Watches(&agentsv1alpha1.Checkpoint{}, &handler.EnqueueRequestForObject{}).
 		Complete(r)
+}
+
+// ensurePodInfoCheckpoint handles pod-info type checkpoints by building
+// the pod template delta and marking the checkpoint as succeeded.
+func (r *CheckpointReconciler) ensurePodInfoCheckpoint(ctx context.Context, checkpoint *agentsv1alpha1.Checkpoint, pod *corev1.Pod, newStatus *agentsv1alpha1.CheckpointStatus) error {
+	now := metav1.Now()
+
+	if checkpoint.Spec.SandboxName == nil {
+		newStatus.Phase = agentsv1alpha1.CheckpointFailed
+		newStatus.CompletionTime = &now
+		newStatus.Message = "spec.sandboxName is required for pod-info checkpoints"
+		r.Recorder.Eventf(checkpoint, corev1.EventTypeWarning, "CheckpointFailed", newStatus.Message)
+		return nil
+	}
+
+	sandbox := &agentsv1alpha1.Sandbox{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: checkpoint.Namespace, Name: *checkpoint.Spec.SandboxName}, sandbox); err != nil {
+		if errors.IsNotFound(err) {
+			newStatus.Phase = agentsv1alpha1.CheckpointFailed
+			newStatus.CompletionTime = &now
+			newStatus.Message = fmt.Sprintf("Sandbox(%s/%s) Not Found", checkpoint.Namespace, *checkpoint.Spec.SandboxName)
+			r.Recorder.Eventf(checkpoint, corev1.EventTypeWarning, "CheckpointFailed", newStatus.Message)
+			return nil
+		}
+		return err
+	}
+
+	delta, err := BuildPodTemplateDelta(pod, sandbox)
+	if err != nil {
+		newStatus.Phase = agentsv1alpha1.CheckpointFailed
+		newStatus.CompletionTime = &now
+		newStatus.Message = fmt.Sprintf("Failed to build pod template delta: %v", err)
+		r.Recorder.Eventf(checkpoint, corev1.EventTypeWarning, "CheckpointFailed", newStatus.Message)
+		return nil
+	}
+
+	newStatus.Phase = agentsv1alpha1.CheckpointSucceeded
+	newStatus.CompletionTime = &now
+	newStatus.PodTemplateDelta = delta
+	r.Recorder.Eventf(checkpoint, corev1.EventTypeNormal, "CheckpointSuccess", "Pod-info checkpoint completed for sandbox %s", *checkpoint.Spec.SandboxName)
+	klog.InfoS("pod-info checkpoint succeeded", "checkpoint", klog.KObj(checkpoint), "sandbox", *checkpoint.Spec.SandboxName)
+	return nil
 }

@@ -66,7 +66,8 @@ func (h *CheckpointValidatingHandler) Handle(ctx context.Context, req admission.
 			oldObj); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
 		}
-		if !pointer.StringEqual(obj.Spec.PodName, oldObj.Spec.PodName) || !reflect.DeepEqual(obj.Spec.PersistentContents, oldObj.Spec.PersistentContents) ||
+		if !pointer.StringEqual(obj.Spec.SandboxName, oldObj.Spec.SandboxName) ||
+			!pointer.StringEqual(obj.Spec.PodName, oldObj.Spec.PodName) || !reflect.DeepEqual(obj.Spec.PersistentContents, oldObj.Spec.PersistentContents) ||
 			!pointer.BoolEqual(obj.Spec.KeepRunning, oldObj.Spec.KeepRunning) {
 			errList = append(errList, field.Forbidden(spec, "spec: Forbidden: checkpoint updates may not change fields other than `spec.ttl`"))
 		}
@@ -80,20 +81,36 @@ func (h *CheckpointValidatingHandler) Handle(ctx context.Context, req admission.
 			return admission.Errored(http.StatusUnprocessableEntity, errList.ToAggregate())
 		}
 	case admissionv1.Create:
-		if obj.Spec.PodName == nil || *obj.Spec.PodName == "" {
-			errList = append(errList, field.Invalid(spec.Child("podName"), "", "podName can't be empty"))
+		hasPodName := obj.Spec.PodName != nil && *obj.Spec.PodName != ""
+		hasSandboxName := obj.Spec.SandboxName != nil && *obj.Spec.SandboxName != ""
+		if !hasPodName && !hasSandboxName {
+			errList = append(errList, field.Invalid(spec, "", "either podName or sandboxName must be specified"))
 			return admission.Errored(http.StatusUnprocessableEntity, errList.ToAggregate())
 		}
 
-		pod := &v1.Pod{}
-		err = h.Client.Get(ctx, client.ObjectKey{Namespace: obj.Namespace, Name: *obj.Spec.PodName}, pod)
-		if err != nil && !errors.IsNotFound(err) {
-			klog.ErrorS(err, "get pod failed", "namespace", obj.Namespace, "name", obj.Spec.PodName)
-			return admission.Errored(http.StatusBadRequest, err)
-		} else if errors.IsNotFound(err) {
-			errList = append(errList, field.NotFound(spec.Child("podName"), obj.Spec.PodName))
-		} else if !utils.IsPodActive(pod) || !utils.IsPodReady(pod) {
-			errList = append(errList, field.Forbidden(spec.Child("podName"), fmt.Sprintf("Pod(%s) must be ready", *obj.Spec.PodName)))
+		if hasSandboxName {
+			sbx := &agentsv1alpha1.Sandbox{}
+			if err = h.Client.Get(ctx, client.ObjectKey{Namespace: obj.Namespace, Name: *obj.Spec.SandboxName}, sbx); err != nil {
+				if errors.IsNotFound(err) {
+					errList = append(errList, field.NotFound(spec.Child("sandboxName"), *obj.Spec.SandboxName))
+				} else {
+					klog.ErrorS(err, "get sandbox failed", "namespace", obj.Namespace, "name", *obj.Spec.SandboxName)
+					return admission.Errored(http.StatusBadRequest, err)
+				}
+			}
+		}
+
+		if hasPodName {
+			pod := &v1.Pod{}
+			err = h.Client.Get(ctx, client.ObjectKey{Namespace: obj.Namespace, Name: *obj.Spec.PodName}, pod)
+			if err != nil && !errors.IsNotFound(err) {
+				klog.ErrorS(err, "get pod failed", "namespace", obj.Namespace, "name", *obj.Spec.PodName)
+				return admission.Errored(http.StatusBadRequest, err)
+			} else if errors.IsNotFound(err) {
+				errList = append(errList, field.NotFound(spec.Child("podName"), *obj.Spec.PodName))
+			} else if !utils.IsPodActive(pod) || !utils.IsPodReady(pod) {
+				errList = append(errList, field.Forbidden(spec.Child("podName"), fmt.Sprintf("Pod(%s) must be ready", *obj.Spec.PodName)))
+			}
 		}
 		validContent := sets.NewString(agentsv1alpha1.CheckpointPersistentContentFilesystem, agentsv1alpha1.CheckpointPersistentContentMemory)
 		for _, content := range obj.Spec.PersistentContents {
