@@ -44,6 +44,13 @@ DEVELOP_BRANCH="develop"
 LAST_SYNC_FILE="$(cd "$(dirname "$0")" && pwd)/.last-sync-master"
 ORIGINAL_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD)
 
+# Read last sync hash before switching branches (file lives on develop, not master)
+if [[ ! -f "${LAST_SYNC_FILE}" ]]; then
+    echo "    ❌ 未找到 ${LAST_SYNC_FILE}，请先创建该文件并写入上次同步的 master commit hash。"
+    exit 1
+fi
+LAST_SYNC=$(tr -d '[:space:]' < "${LAST_SYNC_FILE}")
+
 cleanup() {
     echo ""
     echo "==> 切回原分支: ${ORIGINAL_BRANCH}"
@@ -70,13 +77,6 @@ fi
 # ----------------------------------------------------------------
 echo ""
 echo "==> Step 2: 查找 master 上自上次同步以来的新 commits"
-
-if [[ ! -f "${LAST_SYNC_FILE}" ]]; then
-    echo "    ❌ 未找到 ${LAST_SYNC_FILE}，请先创建该文件并写入上次同步的 master commit hash。"
-    exit 1
-fi
-
-LAST_SYNC=$(tr -d '[:space:]' < "${LAST_SYNC_FILE}")
 if ! git cat-file -e "${LAST_SYNC}" 2>/dev/null; then
     echo "    ❌ ${LAST_SYNC_FILE} 中的 commit hash (${LAST_SYNC}) 无效。"
     exit 1
