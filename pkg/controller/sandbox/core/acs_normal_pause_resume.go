@@ -26,12 +26,10 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 func (r *acsControl) normalPausing(ctx context.Context, args EnsureFuncArgs) error {
 	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
-	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 	cond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.SandboxConditionPaused))
 	if cond == nil {
 		cond = &metav1.Condition{
@@ -63,12 +61,12 @@ func (r *acsControl) normalPausing(ctx context.Context, args EnsureFuncArgs) err
 				return r.Patch(ctx, clone, client.RawPatch(types.StrategicMergePatchType, []byte(body)))
 			})
 			if err != nil {
-				logger.Error(err, "Patch Pod Annotation Failed",
-					"at", agentsv1alpha1.SandboxPausedReasonSetPause)
+				klog.ErrorS(err, "Patch Pod Annotation Failed",
+					"sandbox", klog.KObj(box), "at", agentsv1alpha1.SandboxPausedReasonSetPause)
 				return err
 			}
-			logger.Info("Patch pod annotations success",
-				"at", agentsv1alpha1.SandboxPausedReasonSetPause)
+			klog.InfoS("Patch pod annotations success",
+				"sandbox", klog.KObj(box), "at", agentsv1alpha1.SandboxPausedReasonSetPause)
 			return nil
 		}
 
@@ -94,7 +92,7 @@ func (r *acsControl) normalPausing(ctx context.Context, args EnsureFuncArgs) err
 		}
 		// Pod 删除未完成，等待
 		if !pod.DeletionTimestamp.IsZero() {
-			logger.Info("Sandbox wait pod paused")
+			klog.InfoS("Sandbox wait pod paused", "sandbox", klog.KObj(box))
 			return nil
 		}
 		// 删除 Pod
@@ -102,28 +100,26 @@ func (r *acsControl) normalPausing(ctx context.Context, args EnsureFuncArgs) err
 			return r.Delete(ctx, pod, &client.DeleteOptions{GracePeriodSeconds: pointer.Int64(30)})
 		})
 		if err != nil && !errors.IsNotFound(err) {
-			logger.Error(err, "Delete pod failed")
+			klog.ErrorS(err, "Delete pod failed", "sandbox", klog.KObj(box))
 			return err
 		}
-		logger.Info("Delete pod success")
+		klog.InfoS("Delete pod success", "sandbox", klog.KObj(box))
 	}
 	return nil
 }
 
 func (r *acsControl) normalResuming(ctx context.Context, args EnsureFuncArgs) error {
 	pod, box, newStatus := args.Pod, args.Box, args.NewStatus
-	logger := logf.FromContext(ctx).WithValues("sandbox", klog.KObj(box))
 	// 首先创建 Pod
 	var err error
 	// 底层实例已经释放，深休眠场景。先创建Pod，再 resume Pod
 	if pod == nil {
-		pod, err = r.createPod(ctx, box, newStatus)
-		if err != nil {
-			// 如果已经存在了，需要等待 informer 缓存数据
-			if errors.IsAlreadyExists(err) {
-				logger.Info("resume: pod already exists, wait for informer cache")
-				return nil
-			}
+		if box.Annotations[utils.SandboxAnnotationDisablePodCreation] == utils.True {
+			klog.InfoS("pod creation disabled", "sandbox", klog.KObj(box))
+			return nil
+		}
+		delta := r.checkpointControl.GetPodTemplateDelta(ctx, box)
+		if pod, err = r.podControl.CreatePod(ctx, CreatePodArgs{Box: box, NewStatus: newStatus, PodTemplateDelta: delta}); err != nil {
 			return err
 		}
 	}

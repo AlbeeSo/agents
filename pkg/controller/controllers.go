@@ -19,6 +19,9 @@ package controller
 import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
+	bypass_sandbox "github.com/openkruise/agents/pkg/controller/bypass-sandbox"
+	"github.com/openkruise/agents/pkg/controller/checkpoint"
+	"github.com/openkruise/agents/pkg/controller/commit"
 	"github.com/openkruise/agents/pkg/controller/sandbox"
 	"github.com/openkruise/agents/pkg/controller/sandboxclaim"
 	"github.com/openkruise/agents/pkg/controller/sandboxset"
@@ -47,6 +50,15 @@ func SetupWithManager(m manager.Manager, deps Deps) error {
 		return err
 	}
 	if err := securitytokenrefresh.Add(m); err != nil {
+		return err
+	}
+	if err := commit.Add(m); err != nil {
+		return err
+	}
+	if err := checkpoint.Add(m); err != nil {
+		return err
+	}
+	if err := bypass_sandbox.Add(m); err != nil {
 		return err
 	}
 	return nil

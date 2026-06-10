@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +23,16 @@ import (
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/configuration"
 	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
+	"github.com/openkruise/agents/pkg/utils/fieldindex"
 	"github.com/openkruise/agents/pkg/utils/inplaceupdate"
 )
+
+func TestMain(m *testing.M) {
+	// SandboxPauseCheckpoint gate defaults to true, but community checkpoint_test.go
+	// was written assuming a false default. Reset it here so both test files coexist.
+	_ = utilfeature.DefaultMutableFeatureGate.Set("SandboxPauseCheckpoint=false")
+	os.Exit(m.Run())
+}
 
 func TestIsContainsPodPausedAnnotations(t *testing.T) {
 	testCases := []struct {
@@ -634,8 +643,8 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 					t.Error("Paused condition should be created")
 				} else if pausedCond.Status != metav1.ConditionFalse {
 					t.Errorf("Expected Paused condition status to be False, got %v", pausedCond.Status)
-				} else if pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonSetPause {
-					t.Errorf("Expected reason to be SetPause, got %v", pausedCond.Reason)
+				} else if pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonCheckpointCreating {
+					t.Errorf("Expected reason to be CheckpointCreating (first reconcile creates checkpoint), got %v", pausedCond.Reason)
 				}
 
 				// Ready condition should be set to False
@@ -1306,12 +1315,14 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 	}
 
 	// 以下测试覆盖 FastResumingGate 开启时的逻辑路径
-	_ = utilfeature.DefaultMutableFeatureGate.Set("FastResuming=true")
-	defer utilfeature.DefaultMutableFeatureGate.Set("FastResuming=false") //nolint:errcheck
+	_ = utilfeature.DefaultMutableFeatureGate.Set("FastResuming=true,SandboxPauseCheckpoint=true")
+	defer utilfeature.DefaultMutableFeatureGate.Set("FastResuming=false,SandboxPauseCheckpoint=false") //nolint:errcheck
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			client := fake.NewClientBuilder().WithScheme(scheme).Build()
+			client := fake.NewClientBuilder().WithScheme(scheme).
+				WithIndex(&agentsv1alpha1.Checkpoint{}, fieldindex.IndexNameForOwnerRefUID, fieldindex.OwnerIndexFunc).
+				Build()
 
 			// Setup client if needed
 			if tt.setupClient != nil {
@@ -1412,6 +1423,7 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 
 	// 测试：sandbox 创建时间在 cutoffTime 之后，应走 fastPausing 逻辑
 	t.Run("sandbox created after cutoffTime should use fastPausing", func(t *testing.T) {
+		enableCheckpointGate(t)
 		// 创建一个在 cutoffTime 之后创建的 sandbox
 		podName := "new-sandbox-after-cutoff"
 		newSandbox := &agentsv1alpha1.Sandbox{
@@ -1438,7 +1450,9 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 			},
 		}
 
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+			WithIndex(&agentsv1alpha1.Checkpoint{}, fieldindex.IndexNameForOwnerRefUID, fieldindex.OwnerIndexFunc).
+			Build()
 		_ = fakeClient.Create(context.Background(), pod)
 
 		cargs := SandboxControlArgs{
@@ -1451,26 +1465,32 @@ func TestAcsControl_EnsureSandboxPaused(t *testing.T) {
 
 		err := control.EnsureSandboxPaused(ctx, args)
 
-		// fastPausing 应该成功
+		// First reconcile creates a checkpoint and waits; no error expected
 		if err != nil {
 			t.Errorf("Unexpected error from fastPausing: %v", err)
 		}
 
-		// 验证 paused condition 被创建
+		// 验证 paused condition 被创建，并且 reason 为 CheckpointCreating（第一轮 reconcile 创建 checkpoint）
 		pausedCond := utils.GetSandboxCondition(args.NewStatus, string(agentsv1alpha1.SandboxConditionPaused))
 		if pausedCond == nil {
 			t.Error("Paused condition should be created by fastPausing")
+		} else if pausedCond.Reason != agentsv1alpha1.SandboxPausedReasonCheckpointCreating {
+			t.Errorf("Expected reason to be CheckpointCreating on first reconcile, got %v", pausedCond.Reason)
 		}
 
-		// 验证 fastPausing 逻辑：pod 应该被 patch 上 PodAnnotationPauseMode=hibernate annotation
-		// 而不是 normalPausing 的 PodAnnotationReserveInstance annotation
+		// 验证 checkpoint CR 被创建
+		cpList := &agentsv1alpha1.CheckpointList{}
+		if listErr := fakeClient.List(ctx, cpList, client.InNamespace("default")); listErr != nil {
+			t.Errorf("Failed to list checkpoints: %v", listErr)
+		} else if len(cpList.Items) == 0 {
+			t.Error("Expected a checkpoint CR to be created for fastPausing")
+		}
+
+		// 验证 pod 不应该在第一轮 reconcile 中被 patch（checkpoint 未完成时不进入 SetPause）
 		updatedPod := &corev1.Pod{}
 		if getErr := fakeClient.Get(ctx, types.NamespacedName{Name: podName, Namespace: "default"}, updatedPod); getErr == nil {
-			if updatedPod.Annotations[utils.PodAnnotationPauseMode] != utils.PodAnnotationHibernateMode {
-				t.Errorf("Expected fastPausing to set PodAnnotationPauseMode=hibernate on pod, got %v", updatedPod.Annotations[utils.PodAnnotationPauseMode])
-			}
 			if updatedPod.Annotations[utils.PodAnnotationReserveInstance] == utils.True {
-				t.Error("fastPausing should NOT set PodAnnotationReserveInstance on pod")
+				t.Error("fastPausing should NOT set PodAnnotationReserveInstance before checkpoint completes")
 			}
 		}
 	})
@@ -2772,31 +2792,23 @@ func TestAcsControl_createPod(t *testing.T) {
 			},
 		},
 		{
-			name: "disabled pod creation should return nil",
+			name: "pod creation with template ref returns error when template is not found",
 			box: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-sandbox",
+					Name:      "missing-ref-sandbox",
 					Namespace: "default",
-					Annotations: map[string]string{
-						utils.SandboxAnnotationDisablePodCreation: utils.True,
-					},
+					UID:       "test-uid",
 				},
 				Spec: agentsv1alpha1.SandboxSpec{
 					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
-						Template: &corev1.PodTemplateSpec{
-							Spec: corev1.PodSpec{
-								Containers: []corev1.Container{
-									{Name: "nginx", Image: "nginx:latest"},
-								},
-							},
-						},
+						TemplateRef: &agentsv1alpha1.SandboxTemplateRef{Name: "nonexistent-template"},
 					},
 				},
 			},
 			status: &agentsv1alpha1.SandboxStatus{
 				UpdateRevision: "test-revision",
 			},
-			wantErr: false,
+			wantErr: true,
 			validate: func(t *testing.T, pod *corev1.Pod) {
 				// Pod should be nil
 			},
@@ -2824,7 +2836,7 @@ func TestAcsControl_createPod(t *testing.T) {
 			validate: nil,
 		},
 		{
-			name: "create pod fails when pod already exists",
+			name: "create pod returns success when pod already exists (informer cache lag)",
 			box: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "existing-sandbox",
@@ -2844,7 +2856,9 @@ func TestAcsControl_createPod(t *testing.T) {
 				},
 			},
 			setupClient: func(ctx context.Context, c client.Client) {
-				// Pre-create a pod with the same name to trigger AlreadyExists error
+				// Pre-create a pod with the same name to trigger AlreadyExists. PodControl
+				// (shared with the community CommonControl path) treats AlreadyExists as
+				// success on purpose, so the cache can catch up on the next reconcile.
 				existingPod := &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "existing-sandbox",
@@ -2856,7 +2870,7 @@ func TestAcsControl_createPod(t *testing.T) {
 			status: &agentsv1alpha1.SandboxStatus{
 				UpdateRevision: "test-revision",
 			},
-			wantErr:  true,
+			wantErr:  false,
 			validate: nil,
 		},
 	}
@@ -2877,18 +2891,10 @@ func TestAcsControl_createPod(t *testing.T) {
 			}
 			control := NewAcsControl(cargs).(*acsControl)
 
-			pod, err := control.createPod(ctx, tt.box, tt.status)
+			pod, err := control.podControl.CreatePod(ctx, CreatePodArgs{Box: tt.box, NewStatus: tt.status})
 
 			if (err != nil) != tt.wantErr {
 				t.Errorf("createPod() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-
-			// For disabled pod creation case
-			if tt.box.Annotations[utils.SandboxAnnotationDisablePodCreation] == utils.True {
-				if pod != nil {
-					t.Errorf("Expected pod to be nil when creation is disabled")
-				}
 				return
 			}
 
@@ -3356,7 +3362,11 @@ func TestGenerateAcsPodFromSandbox(t *testing.T) {
 			cli := fake.NewClientBuilder().WithScheme(scheme).Build()
 			ctx := context.Background()
 
-			pod, err := GenerateAcsPodFromSandbox(ctx, cli, tt.box, tt.revision)
+			pod, err := GenerateAcsPodFromSandbox(ctx, PodGenerateArgs{
+				Client:    cli,
+				Box:       tt.box,
+				NewStatus: &agentsv1alpha1.SandboxStatus{UpdateRevision: tt.revision},
+			})
 
 			if (err != nil) != tt.wantErr {
 				t.Errorf("GenerateAcsPodFromSandbox() error = %v, wantErr %v", err, tt.wantErr)
@@ -3438,7 +3448,11 @@ func TestGenerateAcsPodFromSandbox_CutoffTimeCondition(t *testing.T) {
 				},
 			}
 
-			pod, err := GenerateAcsPodFromSandbox(ctx, cli, box, "rev-cutoff")
+			pod, err := GenerateAcsPodFromSandbox(ctx, PodGenerateArgs{
+				Client:    cli,
+				Box:       box,
+				NewStatus: &agentsv1alpha1.SandboxStatus{UpdateRevision: "rev-cutoff"},
+			})
 			if err != nil {
 				t.Fatalf("GenerateAcsPodFromSandbox() unexpected error: %v", err)
 			}
@@ -3659,7 +3673,7 @@ func TestUpdateSandboxPodInfo(t *testing.T) {
 		name          string
 		pod           *corev1.Pod
 		initialStatus *agentsv1alpha1.SandboxStatus
-		configContent *configuration.SandboxResumeAcsPodPersistentContent
+		configContent *configuration.SandboxResumePodPersistentContent
 		validate      func(*testing.T, *agentsv1alpha1.SandboxStatus)
 	}{
 		{
@@ -3745,7 +3759,7 @@ func TestUpdateSandboxPodInfo(t *testing.T) {
 				},
 			},
 			initialStatus: &agentsv1alpha1.SandboxStatus{},
-			configContent: &configuration.SandboxResumeAcsPodPersistentContent{
+			configContent: &configuration.SandboxResumePodPersistentContent{
 				AnnotationKeys: []string{
 					"ProviderCreate",
 					"alibabacloud.com/cpu-vendors",
@@ -3846,7 +3860,7 @@ func TestUpdateSandboxPodInfo(t *testing.T) {
 				},
 			},
 			initialStatus: &agentsv1alpha1.SandboxStatus{},
-			configContent: &configuration.SandboxResumeAcsPodPersistentContent{
+			configContent: &configuration.SandboxResumePodPersistentContent{
 				AnnotationKeys: []string{},
 				LabelKeys:      []string{},
 			},
@@ -3865,8 +3879,8 @@ func TestUpdateSandboxPodInfo(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Set up configuration for test
-			configuration.SetSandboxResumeAcsPodPersistentContentForTest(tt.configContent)
-			defer configuration.SetSandboxResumeAcsPodPersistentContentForTest(nil)
+			configuration.SetSandboxResumePodPersistentContentForTest(tt.configContent)
+			defer configuration.SetSandboxResumePodPersistentContentForTest(nil)
 
 			// Call the function
 			syncSandboxStatusFromPod(tt.pod, tt.initialStatus)

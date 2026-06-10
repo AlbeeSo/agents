@@ -17,7 +17,6 @@ import (
 
 	"github.com/openkruise/agents/pkg/agent-runtime/storages"
 	"github.com/openkruise/agents/pkg/features"
-	"github.com/openkruise/agents/pkg/identity"
 	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
 	"github.com/openkruise/agents/pkg/utils/sidecarutils"
 
@@ -64,6 +63,12 @@ type acsControl struct {
 	rateLimiter          *RateLimiter
 	lifecycleHookFunc    LifecycleHookFunc
 	initializer          SandboxInitializer
+	// podControl drives the actual Pod creation flow (CA bundle ensure, generate,
+	// checkpoint delta apply, scale expectation, k8s create). ACS plugs its own
+	// generator via NewPodControl below so that all the cross-cutting concerns
+	// stay shared with the community CommonControl path.
+	podControl        *PodControl
+	checkpointControl *CheckpointControl
 }
 
 func NewAcsControl(args SandboxControlArgs) SandboxControl {
@@ -81,8 +86,25 @@ func NewAcsControl(args SandboxControlArgs) SandboxControl {
 			apiReader:       args.APIReader,
 			storageRegistry: storages.NewStorageProvider(),
 		},
+		checkpointControl: args.CheckpointControl,
+	}
+	if control.checkpointControl == nil {
+		control.checkpointControl = NewCheckpointControl(args.Client, args.Recorder)
 	}
 	control.inplaceUpdateControl = inplaceupdate.NewInPlaceUpdateControl(control.Client, AcsGeneratePatchBodyFunc)
+	// Build a dedicated PodControl whose generator wraps GenerateAcsPodFromSandbox
+	// (ACS-specific customization + cache-backed sidecar injection) and adds
+	// resume-only annotations when transitioning into the Resuming phase.
+	control.podControl = NewPodControl(args.Client, args.Recorder, func(ctx context.Context, gargs PodGenerateArgs) (*corev1.Pod, error) {
+		pod, err := GenerateAcsPodFromSandbox(ctx, gargs)
+		if err != nil {
+			return nil, err
+		}
+		if gargs.NewStatus != nil && gargs.NewStatus.Phase == agentsv1alpha1.SandboxResuming {
+			utils.InjectResumedPod(gargs.Box, pod)
+		}
+		return pod, nil
+	})
 	return control
 }
 
@@ -93,8 +115,15 @@ func (r *acsControl) EnsureSandboxRunning(ctx context.Context, args EnsureFuncAr
 		if requeueAfter, shouldReturn := r.rateLimiter.getRateLimitDuration(ctx, pod, box); shouldReturn {
 			return requeueAfter, nil
 		}
-		_, err := r.createPod(ctx, box, newStatus)
-		return 0, client.IgnoreNotFound(err)
+		if box.Annotations[utils.SandboxAnnotationDisablePodCreation] == utils.True {
+			klog.InfoS("pod creation disabled", "sandbox", klog.KObj(box))
+			return 0, nil
+		}
+		// Delegate to the shared PodControl: CA bundle ensure, generator (ACS-specific
+		// customization + resume injection wired up in NewAcsControl), checkpoint
+		// delta apply, scale expectation, and k8s create are all handled inside.
+		_, err := r.podControl.CreatePod(ctx, CreatePodArgs{Box: box, NewStatus: newStatus})
+		return 0, err
 	}
 
 	if pod.Status.Phase == corev1.PodRunning || utils.NeedsBypassSandbox(pod) {
@@ -146,10 +175,13 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 		cond = &metav1.Condition{
 			Type:               string(agentsv1alpha1.SandboxConditionPaused),
 			Status:             metav1.ConditionFalse,
-			Reason:             agentsv1alpha1.SandboxPausedReasonSetPause,
+			Reason:             agentsv1alpha1.SandboxPausedReasonPausing,
 			LastTransitionTime: metav1.Now(),
 		}
 		utils.SetSandboxCondition(newStatus, *cond)
+		// Clean up checkpoint info on first entry into paused state
+		// Fallback: normally no checkpoint delta should exist at this point
+		r.checkpointControl.Cleanup(ctx, box)
 	}
 
 	// 这种阶段如果 Pod 不存在，是异常情况。
@@ -165,6 +197,15 @@ func (r *acsControl) EnsureSandboxPaused(ctx context.Context, args EnsureFuncArg
 		rCond.Status = metav1.ConditionFalse
 		rCond.LastTransitionTime = metav1.Now()
 		utils.SetSandboxCondition(newStatus, *rCond)
+	}
+
+	// Validate images and create pod-info checkpoint before deletion
+	if rejected := r.checkpointControl.AssumePodCheckpointed(ctx, pod, box, newStatus, cond); rejected {
+		return nil
+	}
+	// checkpoint 成功之后需要进行 Pause 操作
+	if cond.Reason == agentsv1alpha1.SandboxPausedReasonCheckpointSucceeded {
+		cond.Reason = agentsv1alpha1.SandboxPausedReasonSetPause
 	}
 
 	var err error
@@ -281,13 +322,15 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 	var err error
 	// 底层实例已经释放，深休眠场景。先创建Pod，再 resume Pod
 	if pod == nil {
-		pod, err = r.createPod(ctx, box, newStatus)
-		if err != nil {
-			// 如果已经存在了，需要等待 informer 缓存数据
-			if errors.IsAlreadyExists(err) {
-				klog.InfoS("resume: pod already exists, wait for informer cache", "sandbox", klog.KObj(box))
-				return nil
-			}
+		if box.Annotations[utils.SandboxAnnotationDisablePodCreation] == utils.True {
+			klog.InfoS("pod creation disabled", "sandbox", klog.KObj(box))
+			return nil
+		}
+		delta := r.checkpointControl.GetPodTemplateDelta(ctx, box)
+		// Delegate to the shared PodControl: CA bundle ensure, generator (ACS-specific
+		// customization + resume injection wired up in NewAcsControl), checkpoint
+		// delta apply, scale expectation, and k8s create are all handled inside.
+		if pod, err = r.podControl.CreatePod(ctx, CreatePodArgs{Box: box, NewStatus: newStatus, PodTemplateDelta: delta}); err != nil {
 			return err
 		}
 	}
@@ -351,6 +394,9 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 		newStatus.Phase = agentsv1alpha1.SandboxRunning
 
 		syncSandboxStatusFromPod(pod, newStatus)
+
+		// Delete all Checkpoint CRs after successful resume (pod is running and ready)
+		r.checkpointControl.Cleanup(ctx, box)
 
 		// Perform post-resume initialization: re-init runtime and re-mount dynamic CSI volumes.
 		// After a pause/resume cycle the pod is restored, so runtime and CSI mounts need
@@ -548,49 +594,9 @@ func (r *acsControl) EnsureSandboxTerminated(ctx context.Context, args EnsureFun
 	return nil
 }
 
-func (r *acsControl) createPod(ctx context.Context, box *agentsv1alpha1.Sandbox, newStatus *agentsv1alpha1.SandboxStatus) (*corev1.Pod, error) {
-	if box.Annotations[utils.SandboxAnnotationDisablePodCreation] == utils.True {
-		klog.InfoS("pod creation disabled", "sandbox", klog.KObj(box))
-		return nil, nil
-	}
-
-	// Ensure all registered CA bundle Secrets exist in the sandbox namespace
-	// before creating the pod. Whether a given spec is actually copied is
-	// decided by its CABundleSpec.EnabledFor predicate, which is bound at
-	// controller startup via inner_ca_binding.go. The enterprise predicate
-	// OR-s the standard runtime check with the ACS annotation opt-in, so
-	// both paths are covered once the cluster-level gate allows entry.
-	if shouldInjectCABundles() {
-		if err := identity.EnsureAllCACerts(ctx, r.Client, box, box.Namespace); err != nil {
-			klog.ErrorS(err, "failed to ensure CA bundle secrets", "sandbox", klog.KObj(box))
-			return nil, err
-		}
-	}
-
-	pod, err := GenerateAcsPodFromSandbox(ctx, r.Client, box, newStatus.UpdateRevision)
-	if err != nil {
-		return nil, err
-	}
-
-	// 当sandbox在resume状态时，需要带上一些额外的annotations
-	if newStatus.Phase == agentsv1alpha1.SandboxResuming {
-		utils.InjectResumedPod(box, pod)
-	}
-	ScaleExpectation.ExpectScale(GetControllerKey(box), expectations.Create, box.Name)
-	err = r.TraceOperation(ctx, AcsCreatePod, pod, func() error {
-		return r.Create(ctx, pod)
-	})
-	if err != nil {
-		ScaleExpectation.ObserveScale(GetControllerKey(box), expectations.Create, box.Name)
-		klog.ErrorS(err, "create pod failed", "sandbox", klog.KObj(box))
-		return nil, err
-	}
-	klog.InfoS("create pod success", "sandbox", klog.KObj(box), "Body", utils.DumpJson(pod))
-	return pod, nil
-}
-
-func GenerateAcsPodFromSandbox(ctx context.Context, cli client.Client, box *agentsv1alpha1.Sandbox, revision string) (*corev1.Pod, error) {
-	pod, err := GeneratePodFromSandbox(ctx, cli, box, revision)
+func GenerateAcsPodFromSandbox(ctx context.Context, args PodGenerateArgs) (*corev1.Pod, error) {
+	box, cli := args.Box, args.Client
+	pod, err := generateBasePodFromSandbox(ctx, args)
 	if err != nil {
 		return nil, err
 	}
@@ -687,7 +693,7 @@ func syncAcsInfoFromPod(pod *corev1.Pod, newStatus *agentsv1alpha1.SandboxStatus
 		utils.PodAnnotationPodRecreating:         utils.True,
 	}
 	// store pod info in sandbox status
-	if content := configuration.GetSandboxResumeAcsPodPersistentContent(); content != nil {
+	if content := configuration.GetSandboxResumePodPersistentContent(); content != nil {
 		for _, key := range content.AnnotationKeys {
 			if value, _ := pod.Annotations[key]; value != "" {
 				newStatus.PodInfo.Annotations[key] = value
@@ -759,7 +765,7 @@ func (r *acsControl) performRecreateUpgrade(ctx context.Context, args EnsureFunc
 	// Step 2: Create new Pod (old pod deleted)
 	if pod == nil {
 		klog.InfoS("Creating new pod for upgrade", "sandbox", klog.KObj(box))
-		newPod, err := r.createPod(ctx, box, newStatus)
+		newPod, err := r.podControl.CreatePod(ctx, CreatePodArgs{Box: box, NewStatus: newStatus})
 		if err != nil {
 			klog.ErrorS(err, "Failed to create new pod for upgrade", "sandbox", klog.KObj(box))
 			return false, err
