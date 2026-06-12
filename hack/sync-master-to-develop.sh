@@ -144,19 +144,32 @@ echo "${COMMIT_HASHES}" | while IFS= read -r hash; do
 done
 
 # ----------------------------------------------------------------
-# Step 4: Push and create MR
+# Step 4: Update .last-sync-master, commit it on sync branch, then push
 # ----------------------------------------------------------------
 echo ""
-echo "==> Step 4: 推送 ${SYNC_BRANCH} 并创建 MR"
-git push -u "${ORIGIN_REMOTE}" "${SYNC_BRANCH}"
-
+echo "==> Step 4: 更新 ${LAST_SYNC_FILE} 并提交到 ${SYNC_BRANCH}"
 MASTER_HEAD=$(git rev-parse "${MASTER_BRANCH}")
 echo "${MASTER_HEAD}" > "${LAST_SYNC_FILE}"
-echo "    已更新 ${LAST_SYNC_FILE} -> ${MASTER_HEAD}"
+git add "${LAST_SYNC_FILE}"
+if ! git diff --cached --quiet -- "${LAST_SYNC_FILE}"; then
+    git commit -s -m "chore: 更新 .last-sync-master 到当前 master HEAD"
+    echo "    已提交 ${LAST_SYNC_FILE} -> ${MASTER_HEAD}"
+else
+    echo "    ${LAST_SYNC_FILE} 已是最新，无需提交"
+fi
+
+echo ""
+echo "==> Step 5: 推送 ${SYNC_BRANCH}"
+if ! git push -u "${ORIGIN_REMOTE}" "${SYNC_BRANCH}"; then
+    echo "    ⚠️  push 失败（可能远程已存在同名分支且历史不一致）"
+    echo "    如确认需要覆盖，请手动执行："
+    echo "       git push --force-with-lease ${ORIGIN_REMOTE} ${SYNC_BRANCH}"
+    exit 1
+fi
 
 if command -v a1 &>/dev/null; then
     echo ""
-    echo "==> Step 5: 创建 MR"
+    echo "==> Step 6: 创建 MR"
     a1 repo mr create \
         --source "${SYNC_BRANCH}" \
         --target "${DEVELOP_BRANCH}" \

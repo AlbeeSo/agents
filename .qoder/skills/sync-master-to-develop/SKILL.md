@@ -63,8 +63,11 @@ The script will:
 1. Sync master ← upstream/master
 2. Create `develop-sync-YYYYMMDD` branch from origin/develop
 3. Cherry-pick each new commit (excluding merge commits) in order
-4. Push the sync branch to origin
-5. Create an MR targeting develop via `a1 repo mr create`
+4. Update `hack/.last-sync-master` to the new master HEAD and **commit it on the sync branch** (so the new baseline is shipped together with the cherry-picks)
+5. Push the sync branch to origin
+6. Create an MR targeting develop via `a1 repo mr create`
+
+> **Note**: `.last-sync-master` is committed BEFORE the push. This guarantees that even if the push fails, the next run will not silently lose the baseline update; and once the MR is merged, the baseline on develop is naturally advanced.
 
 ### Step 4: Handle Conflicts
 
@@ -88,8 +91,13 @@ If cherry-pick hits a conflict, the script will stop and print instructions. Hel
    git cherry-pick --skip
    ```
 
-5. Once all remaining commits are cherry-picked, manually push and create MR:
+5. Once all remaining commits are cherry-picked, **manually commit the baseline update**, push, and create MR:
    ```bash
+   # update baseline so next sync starts from the correct point
+   git rev-parse master > hack/.last-sync-master
+   git add hack/.last-sync-master
+   git commit -s -m "chore: 更新 .last-sync-master 到当前 master HEAD"
+
    git push -u origin develop-sync-YYYYMMDD
    a1 repo mr create --source develop-sync-YYYYMMDD --target develop --title "同步 master 到 develop (YYYYMMDD)"
    ```
@@ -115,5 +123,6 @@ After completion, report:
 
 - The script excludes merge commits (`--no-merges`) to keep history clean
 - Each sync creates a separate MR for traceability
+- `hack/.last-sync-master` is committed onto the sync branch (NOT left as a dangling working-tree change), so the baseline update flows naturally into develop after MR merge
 - The original branch is restored after the script completes (via trap)
 - Use `--dry-run` liberally — it's safe and fast
