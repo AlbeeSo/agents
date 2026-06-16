@@ -398,6 +398,10 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 		// Delete all Checkpoint CRs after successful resume (pod is running and ready)
 		r.checkpointControl.Cleanup(ctx, box)
 
+		if !isContainersConsistent(pod, box) {
+			return nil
+		}
+
 		// Perform post-resume initialization: re-init runtime and re-mount dynamic CSI volumes.
 		// After a pause/resume cycle the pod is restored, so runtime and CSI mounts need
 		// to be re-established before marking the sandbox as Ready.
