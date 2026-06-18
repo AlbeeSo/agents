@@ -22,6 +22,55 @@ from datetime import datetime, timedelta, timezone
 ALI_BIN = os.path.expanduser("~/workspace/go/bin/ali")
 PAGE_SIZE = 100
 
+# ── Cluster info cache ──────────────────────────────────────────────────
+
+_cluster_info_cache = {}
+
+
+def get_cluster_info(cluster_id):
+    """Detect cluster type (ACK/ACS) and region.
+
+    ACS clusters store SLS data in 'meta-k8s-log-cn-<region>' project,
+    while ACK clusters use 'acs-meta-k8s-log-cn-<region>' (via ali cs).
+    """
+    if cluster_id in _cluster_info_cache:
+        return _cluster_info_cache[cluster_id]
+
+    info = {"type": "ACK", "region": None, "scene": None}
+    try:
+        result = subprocess.run(
+            [ALI_BIN, "cs", cluster_id],
+            capture_output=True, text=True, timeout=30,
+        )
+        for line in result.stdout.split("\n"):
+            if "集群场景:" in line or "集群场景:\t" in line:
+                scene = line.split("\t")[-1].strip()
+                info["scene"] = scene
+                if scene.lower() == "acs":
+                    info["type"] = "ACS"
+            if "地域:" in line or "地域:\t" in line:
+                info["region"] = line.split("\t")[-1].strip()
+            if "元集群ID:" in line or "元集群ID:\t" in line:
+                info["meta_cluster_id"] = line.split("\t")[-1].strip()
+    except Exception:
+        pass
+
+    _cluster_info_cache[cluster_id] = info
+    return info
+
+
+def is_acs_cluster(cluster_id):
+    return get_cluster_info(cluster_id)["type"] == "ACS"
+
+
+def get_sls_project(cluster_id):
+    """Return the SLS project name for the cluster's region."""
+    info = get_cluster_info(cluster_id)
+    region = info.get("region", "cn-hangzhou")
+    if info["type"] == "ACS":
+        return f"meta-k8s-log-{region}"
+    return f"acs-meta-k8s-log-{region}"
+
 # ── Event types ──────────────────────────────────────────────────────────
 
 # Controller log events
@@ -39,8 +88,15 @@ DELETE = "DELETE"
 REMOVE_FINALIZER = "REMOVE_FINALIZER"
 RESUME_MISMATCH = "RESUME_MISMATCH"
 STATUS_UPDATE = "STATUS_UPDATE"
+PHASE_STARTED = "PHASE_STARTED"
+PHASE_FINISHED = "PHASE_FINISHED"
+DELETE_STARTED = "DELETE_STARTED"
+DELETE_FINISHED = "DELETE_FINISHED"
+RESUME_COMPLETE = "RESUME_COMPLETE"
 POST_INIT_FAIL = "POST_INIT_FAIL"
 ERROR = "ERROR"
+CSI_MOUNT_FAIL = "CSI_MOUNT_FAIL"
+CSI_MOUNT_SUCCESS = "CSI_MOUNT_SUCCESS"
 CREATE_FAILED = "CREATE_FAILED"
 RECONCILE_START = "RECONCILE_START"
 CTRL_INIT = "CTRL_INIT"
@@ -73,8 +129,15 @@ EVENT_LABELS = {
     REMOVE_FINALIZER: "remove sandbox finalizer success",
     RESUME_MISMATCH: "resume stage mismatch",
     STATUS_UPDATE: "update sandbox status",
+    PHASE_STARTED: "Sandbox phase started",
+    PHASE_FINISHED: "Sandbox phase finished",
+    DELETE_STARTED: "Sandbox Delete started",
+    DELETE_FINISHED: "Sandbox Delete finished",
+    RESUME_COMPLETE: "phase=Running, Ready=True, SandboxResumed=True",
     POST_INIT_FAIL: "post-resume initialization failed",
     ERROR: "ERROR",
+    CSI_MOUNT_FAIL: "CSI mount failed",
+    CSI_MOUNT_SUCCESS: "CSI mount success",
     CREATE_FAILED: "create pod failed",
     RECONCILE_START: "reconcile started",
     CTRL_INIT: "patch hash/finalizer success",
@@ -95,6 +158,13 @@ ROUND_PAUSE = "Pause"
 ROUND_RESUME = "Resume"
 ROUND_DELETE = "Delete"
 ROUND_UPGRADE = "Upgrade"
+
+DEFAULT_THRESHOLDS = {
+    ROUND_CREATE: 30,
+    ROUND_PAUSE: 10,
+    ROUND_RESUME: 30,
+    ROUND_DELETE: 30,
+}
 
 
 # ── Utilities ──────────────────────────────────────────────────────────
@@ -181,18 +251,33 @@ def fmt_table(headers, rows, alignments=None):
 # ── Query helpers ────────────────────────────────────────────────────────
 
 def run_audit_query(cluster_id, duration, query):
-    """Run ali cs audit query and return raw output as a single string."""
+    """Run audit query and return raw output as a single string.
+
+    For ACS clusters, queries meta-k8s-log SLS project directly
+    since ali cs audit uses the wrong project for ACS.
+    """
     all_output = []
     page = 0
     while True:
         page += 1
-        cmd = [
-            ALI_BIN, "cs", cluster_id, "audit",
-            "--page-size", str(PAGE_SIZE),
-            "--page", str(page),
-            "--since", duration,
-            query,
-        ]
+        if is_acs_cluster(cluster_id):
+            project = get_sls_project(cluster_id)
+            full_query = f"__topic__: {cluster_id} and {query}"
+            cmd = [
+                ALI_BIN, "sls", project, "audit-k8s-log",
+                "--page-size", str(PAGE_SIZE),
+                "--page", str(page),
+                "--since", duration,
+                full_query,
+            ]
+        else:
+            cmd = [
+                ALI_BIN, "cs", cluster_id, "audit",
+                "--page-size", str(PAGE_SIZE),
+                "--page", str(page),
+                "--since", duration,
+                query,
+            ]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
             output = result.stdout
@@ -269,29 +354,93 @@ def parse_audit_records(raw_output):
     return records
 
 
+def _refresh_sls_auth(cluster_id):
+    """Refresh SLS auth for ACS clusters via meta cluster."""
+    info = get_cluster_info(cluster_id)
+    meta_id = info.get("meta_cluster_id")
+    if not meta_id:
+        return False
+    try:
+        result = subprocess.run(
+            [ALI_BIN, "cs", meta_id, "sls", "agent-sandbox-controller",
+             "--page-size", "1", "--since", "1h", "*"],
+            capture_output=True, text=True, timeout=30,
+        )
+        return "sls login success" in result.stderr or "sls login success" in result.stdout
+    except Exception:
+        return False
+
+
 def run_sls_query(cluster_id, duration, query):
-    """Run ali cs sls query with pagination.
+    """Run controller SLS query with pagination.
+
+    For ACS clusters, queries meta-k8s-log SLS project directly
+    since ali cs sls uses the wrong project for ACS.
+    Auto-refreshes auth via meta cluster on first auth failure.
 
     Returns list of (sls_time, content) tuples where sls_time is the
     _time_ field from SLS metadata (ISO 8601) and content is the log line.
+    Also extracts _image_name_ from the first page to determine controller version.
     """
     all_lines = []
+    auth_retried = False
     page = 0
+    _sls_image_name = None
     while True:
         page += 1
-        cmd = [
-            ALI_BIN, "cs", cluster_id, "sls", "agent-sandbox-controller",
-            "--page-size", str(PAGE_SIZE),
-            "--page", str(page),
-            "--since", duration,
-            query,
-        ]
+        if is_acs_cluster(cluster_id):
+            project = get_sls_project(cluster_id)
+            full_query = f"_namespace_: {cluster_id} and {query}"
+            cmd = [
+                ALI_BIN, "sls", project, "agent-sandbox-controller",
+                "--page-size", str(PAGE_SIZE),
+                "--page", str(page),
+                "--since", duration,
+                full_query,
+            ]
+        else:
+            cmd = [
+                ALI_BIN, "cs", cluster_id, "sls", "agent-sandbox-controller",
+                "--page-size", str(PAGE_SIZE),
+                "--page", str(page),
+                "--since", duration,
+                query,
+            ]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
             output = result.stdout
+            combined = output + result.stderr
         except subprocess.TimeoutExpired:
             print(f"[WARN] SLS query timed out (page {page})", file=sys.stderr)
             break
+
+        if "fedaration failed" in combined or "please login" in combined:
+            if not auth_retried and is_acs_cluster(cluster_id):
+                auth_retried = True
+                print("[INFO] SLS auth expired, refreshing via meta cluster...",
+                      file=sys.stderr)
+                if _refresh_sls_auth(cluster_id):
+                    print("[INFO] SLS auth refreshed, retrying query.",
+                          file=sys.stderr)
+                    page -= 1
+                    continue
+                else:
+                    print(
+                        f"[WARN] Auto-refresh failed. To authenticate manually, run:\n"
+                        f"    ali cs {get_cluster_info(cluster_id).get('meta_cluster_id', '<meta-cluster-id>')} "
+                        f"sls agent-sandbox-controller --since 1h --page-size 1 '*'\n"
+                        f"  Continuing with audit-only data (no controller logs).\n",
+                        file=sys.stderr,
+                    )
+            elif not auth_retried:
+                print(
+                    f"[WARN] SLS auth expired. Run:\n"
+                    f"    ali cs {cluster_id} sls agent-sandbox-controller "
+                    f"--since 1h --page-size 1 '*'\n"
+                    f"  Continuing with audit-only data.\n",
+                    file=sys.stderr,
+                )
+            return all_lines
 
         page_lines = []
         current_time = None
@@ -301,11 +450,13 @@ def run_sls_query(cluster_id, duration, query):
             elif line.startswith("content: "):
                 page_lines.append((current_time, line[9:]))
                 current_time = None
+            elif line.startswith("_image_name_: ") and _sls_image_name is None:
+                _sls_image_name = line[14:].strip()
         all_lines.extend(page_lines)
         if len(page_lines) < PAGE_SIZE:
             break
 
-    return all_lines
+    return all_lines, _sls_image_name
 
 
 # ── Controller log parsing ───────────────────────────────────────────────
@@ -313,6 +464,14 @@ def run_sls_query(cluster_id, duration, query):
 def classify_message(msg):
     """Classify a controller log message."""
     m = msg.lower()
+    if "sandbox phase started" in m:
+        return PHASE_STARTED
+    if "sandbox phase finished" in m:
+        return PHASE_FINISHED
+    if "sandbox delete started" in m:
+        return DELETE_STARTED
+    if "sandbox delete finished" in m:
+        return DELETE_FINISHED
     if "create pod failed" in m:
         return CREATE_FAILED
     if "create pod success" in m or "create pod succe" in m:
@@ -341,6 +500,14 @@ def classify_message(msg):
         return PAUSING
     if "post-resume initialization failed" in m or "post-upgrade initialization failed" in m:
         return POST_INIT_FAIL
+    if "failed to run command" in m or "command failed" in m:
+        return ERROR
+    if "execute csi mount command" in m:
+        return CSI_MOUNT_SUCCESS
+    if "recsimount completed" in m:
+        return CSI_MOUNT_SUCCESS
+    if "will re-mount csi storage" in m:
+        return CSI_MOUNT_SUCCESS
     if "update sandbox status success" in m:
         return STATUS_UPDATE
     if "reconcile started" in m or "began to process sandbox for reconcile" in m:
@@ -353,11 +520,21 @@ def classify_message(msg):
 def _parse_status_json(line):
     """Extract and parse the status JSON from a controller status update log.
 
-    The controller-runtime klog format embeds status as:
-      "status": "{\"phase\":\"Running\",...}"
-    where inner quotes are escaped.
+    Handles multiple klog formats:
+      1. status="{\"phase\":\"Running\",...}"  (klog key=value)
+      2. "status": "{\"phase\":\"Running\",...}"  (JSON-like)
+      3. "status", "{\"phase\":\"Running\",...}"  (klog structured field)
     """
-    # Pattern: "status": "{...}"  (with escaped inner quotes)
+    # Pattern 1: status="{...}" (klog key=value format, most common)
+    m = re.search(r'status="(\{.*?\})"', line)
+    if m:
+        raw = m.group(1).replace('\\"', '"')
+        try:
+            return json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    # Pattern 2: "status": "{...}" (JSON-like)
     m = re.search(r'"status":\s*"(\{.*?\})"', line)
     if m:
         raw = m.group(1).replace('\\"', '"')
@@ -366,7 +543,7 @@ def _parse_status_json(line):
         except (json.JSONDecodeError, TypeError):
             pass
 
-    # Fallback: "status", "{...}" (klog structured field)
+    # Pattern 3: "status", "{...}" (klog structured field)
     m = re.search(r'"status",\s*"(\{.*?\})"', line)
     if m:
         raw = m.group(1).replace('\\"', '"')
@@ -396,10 +573,10 @@ def _is_available(line):
             return False
         ready = _find_condition(status, "Ready")
         return ready is not None and ready.get("status") == "True"
-    # Fallback: regex (less precise)
+    # Fallback: regex (handles escaped quotes from klog format)
     return (
-        bool(re.search(r'"phase"\s*:\s*"Running"', line))
-        and bool(re.search(r'"type"\s*:\s*"Ready"[^}]*"status"\s*:\s*"True"', line))
+        bool(re.search(r'\\?"phase\\?"\s*:\\?\s*\\?"Running\\?"', line))
+        and bool(re.search(r'\\?"type\\?"\s*:\\?\s*\\?"Ready\\?"[^}]*\\?"status\\?"\s*:\\?\s*\\?"True\\?"', line))
     )
 
 
@@ -409,10 +586,28 @@ def _is_pause_success(line):
     if status:
         paused = _find_condition(status, "SandboxPaused")
         return paused is not None and paused.get("status") == "True"
-    # Fallback: precise regex matching the condition block
+    # Fallback: regex (handles escaped quotes from klog format)
     return bool(re.search(
-        r'"type"\s*:\s*"SandboxPaused"[^}]*"status"\s*:\s*"True"', line
+        r'\\?"type\\?"\s*:\\?\s*\\?"SandboxPaused\\?"[^}]*\\?"status\\?"\s*:\\?\s*\\?"True\\?"', line
     ))
+
+
+def _is_resume_complete(line):
+    """Check for phase=Running AND Ready=True AND SandboxResumed=True."""
+    status = _parse_status_json(line)
+    if status:
+        if status.get("phase") != "Running":
+            return False
+        ready = _find_condition(status, "Ready")
+        resumed = _find_condition(status, "SandboxResumed")
+        return (ready is not None and ready.get("status") == "True" and
+                resumed is not None and resumed.get("status") == "True")
+    # Fallback: regex
+    return (
+        bool(re.search(r'\\?"phase\\?"\s*:\\?\s*\\?"Running\\?"', line))
+        and bool(re.search(r'\\?"type\\?"\s*:\\?\s*\\?"Ready\\?"[^}]*\\?"status\\?"\s*:\\?\s*\\?"True\\?"', line))
+        and bool(re.search(r'\\?"type\\?"\s*:\\?\s*\\?"SandboxResumed\\?"[^}]*\\?"status\\?"\s*:\\?\s*\\?"True\\?"', line))
+    )
 
 
 def _extract_status_detail(line):
@@ -436,19 +631,19 @@ def _extract_status_detail(line):
 
         return ", ".join(details) if details else None
 
-    # Fallback: regex-based extraction
+    # Fallback: regex-based extraction (handles escaped quotes from klog)
     details = []
     for phase in ("Running", "Paused", "Resuming", "Pending"):
-        if re.search(rf'"phase"\s*:\s*"{phase}"', line):
+        if re.search(rf'\\?"phase\\?"\s*:\\?\s*\\?"{phase}\\?"', line):
             details.append(f"phase={phase}")
             break
 
     for cond in ("Ready", "SandboxPaused", "SandboxResumed"):
-        m = re.search(
-            rf'"type"\s*:\s*"{cond}"[^}}]*"status"\s*:\s*"(\w+)"', line
+        cm = re.search(
+            rf'\\?"type\\?"\s*:\\?\s*\\?"{cond}\\?"[^}}]*\\?"status\\?"\s*:\\?\s*\\?"(\w+)\\?"', line
         )
-        if m:
-            details.append(f"{cond}={m.group(1)}")
+        if cm:
+            details.append(f"{cond}={cm.group(1)}")
 
     return ", ".join(details) if details else None
 
@@ -507,10 +702,40 @@ def parse_ctrl_line(line, sls_time=None):
 
     if event_type == STATUS_UPDATE:
         detail = _extract_status_detail(line)
-        if _is_available(line):
+        if _is_resume_complete(line):
+            event_type = RESUME_COMPLETE
+        elif _is_available(line):
             event_type = AVAILABLE
         elif _is_pause_success(line):
             event_type = PAUSE_SUCCESS
+
+    if event_type == PHASE_STARTED:
+        pm = re.search(r'phase[=:]\s*"?(\w+)"?', line, re.IGNORECASE)
+        if pm:
+            detail = f"phase={pm.group(1)}"
+
+    if event_type == ERROR:
+        action_m = re.search(r'"action":\s*"([^"]+)"', line)
+        if action_m and action_m.group(1) == "csiMount":
+            event_type = CSI_MOUNT_FAIL
+            err_m = re.search(r'"error":\s*"([^"]*)"', line)
+            detail = err_m.group(1) if err_m else "CSI mount error"
+
+    if event_type == CSI_MOUNT_SUCCESS:
+        driver_m = re.search(r'"driverName":\s*"([^"]*)"', line)
+        cost_m = re.search(r'"mountCost":\s*"([^"]*)"', line)
+        count_m = re.search(r'"count":\s*(\d+)', line)
+        cost_total_m = re.search(r'"costTime":\s*"([^"]*)"', line)
+        parts = []
+        if driver_m:
+            parts.append(f"driver={driver_m.group(1)}")
+        if cost_m:
+            parts.append(f"cost={cost_m.group(1)}")
+        if count_m:
+            parts.append(f"count={count_m.group(1)}")
+        if cost_total_m:
+            parts.append(f"totalCost={cost_total_m.group(1)}")
+        detail = ", ".join(parts) if parts else "CSI mount"
 
     if event_type == CREATE_FAILED:
         detail = _extract_error_detail(line)
@@ -771,106 +996,115 @@ def build_timeline(ctrl_events, pod_audit_events, sbx_audit_events):
 
 
 def detect_rounds(timeline):
-    """Detect lifecycle rounds from the timeline."""
+    """Detect lifecycle rounds from the timeline.
+
+    Uses PHASE_STARTED as the primary round starter (with phase-based type
+    detection), falling back to legacy event types for older controllers.
+    """
     rounds = []
     current = None
     seen_first_available = False
 
+    def _new_round(rtype, evt):
+        return {"type": rtype, "start": evt, "end": None, "events": [evt]}
+
+    def _round_type_from_phase(detail):
+        if "Pending" in detail:
+            return ROUND_CREATE
+        if "Paused" in detail:
+            return ROUND_PAUSE
+        if "Resuming" in detail:
+            return ROUND_RESUME
+        return None
+
     for evt in timeline:
         et = evt["event_type"]
 
-        # Most audit events just accumulate into the current round.
-        # But certain audit events (Pod/Sandbox create/delete) can start
-        # a new round when no controller event does.
         _AUDIT_ROUND_STARTERS = (
             AUDIT_POD_CREATE, AUDIT_SBX_CREATE, AUDIT_SBX_DELETE,
         )
-        _AUDIT_ROUND_ENDERS = (AVAILABLE, PAUSE_SUCCESS)
+        _AUDIT_ROUND_ENDERS = (AVAILABLE, RESUME_COMPLETE, PAUSE_SUCCESS)
         if evt["source"] == "audit" and et not in _AUDIT_ROUND_STARTERS and et not in _AUDIT_ROUND_ENDERS:
             if current is not None:
                 current["events"].append(evt)
             continue
 
-        # Create round: first CREATE without prior resume context
-        if et in (CREATE, CREATE_FAILED, AUDIT_POD_CREATE, AUDIT_SBX_CREATE) and current is None:
-            if not seen_first_available:
-                current = {
-                    "type": ROUND_CREATE,
-                    "start": evt,
-                    "end": None,
-                    "events": [evt],
-                }
-            else:
-                current = {
-                    "type": ROUND_RESUME,
-                    "start": evt,
-                    "end": None,
-                    "events": [evt],
-                }
+        # ── PHASE_STARTED: primary round starter ──
+        if et == PHASE_STARTED and current is None:
+            rtype = _round_type_from_phase(evt.get("detail", ""))
+            if rtype:
+                current = _new_round(rtype, evt)
             continue
 
-        # Pause round
+        # ── DELETE_STARTED: delete round starter ──
+        if et == DELETE_STARTED and current is None:
+            current = _new_round(ROUND_DELETE, evt)
+            continue
+
+        # ── Fallback starters (for controllers without PHASE_STARTED) ──
+        if et in (CREATE, CREATE_FAILED, AUDIT_POD_CREATE, AUDIT_SBX_CREATE) and current is None:
+            if not seen_first_available:
+                current = _new_round(ROUND_CREATE, evt)
+            else:
+                current = _new_round(ROUND_RESUME, evt)
+            continue
+
         if et in (PAUSE_TRIGGERED, PATCH_PAUSE) and current is None:
             current = {
                 "type": ROUND_PAUSE,
                 "start": evt if et == PATCH_PAUSE else None,
-                "events": [evt],
                 "end": None,
+                "events": [evt],
             }
             continue
 
-        # Resume round (shallow)
         if et == REMOVE_PAUSE and current is None:
-            current = {
-                "type": ROUND_RESUME,
-                "start": evt,
-                "end": None,
-                "events": [evt],
-            }
+            current = _new_round(ROUND_RESUME, evt)
             continue
 
-        # Resume round from RESUME_PATCH (deep resume continuation)
         if et == RESUME_PATCH and current is None:
-            current = {
-                "type": ROUND_RESUME,
-                "start": evt,
-                "end": None,
-                "events": [evt],
-            }
+            current = _new_round(ROUND_RESUME, evt)
             continue
 
-        # Delete round
         if et in (DELETE, AUDIT_SBX_DELETE) and current is None:
-            current = {
-                "type": ROUND_DELETE,
-                "start": evt,
-                "end": None,
-                "events": [evt],
-            }
+            current = _new_round(ROUND_DELETE, evt)
             continue
 
-        # Accumulate events into current round
+        # ── Accumulate into current round ──
         if current is not None:
             current["events"].append(evt)
 
-            # Set start for pause if we see PATCH_PAUSE
             if et == PATCH_PAUSE and current["type"] == ROUND_PAUSE and current["start"] is None:
                 current["start"] = evt
-
-            # Set start for resume if we see CREATE or RESUME_PATCH
             if et in (CREATE, RESUME_PATCH) and current["type"] == ROUND_RESUME and current["start"] is None:
                 current["start"] = evt
 
-            # Detect round completion
-            if et == AVAILABLE and current["type"] in (ROUND_CREATE, ROUND_RESUME):
+            # ── Round completion ──
+            if et == RESUME_COMPLETE and current["type"] == ROUND_RESUME:
                 current["end"] = evt
                 rounds.append(current)
                 seen_first_available = True
                 current = None
+            elif et == AVAILABLE and current["type"] == ROUND_CREATE:
+                current["end"] = evt
+                rounds.append(current)
+                seen_first_available = True
+                current = None
+            elif et == AVAILABLE and current["type"] == ROUND_RESUME:
+                detail = evt.get("detail", "") or ""
+                if "SandboxResumed=False" not in detail:
+                    current["end"] = evt
+                    rounds.append(current)
+                    seen_first_available = True
+                    current = None
             elif et == PAUSE_SUCCESS and current["type"] == ROUND_PAUSE:
                 current["end"] = evt
                 rounds.append(current)
                 current = None
+            elif et == DELETE_FINISHED and current["type"] == ROUND_DELETE:
+                pass  # don't close; wait for REMOVE_FINALIZER
+            elif et == DELETE_STARTED and current["type"] == ROUND_DELETE:
+                pass  # same delete, controller reconciling again
             elif et == REMOVE_FINALIZER and current["type"] == ROUND_DELETE:
                 current["end"] = evt
                 rounds.append(current)
@@ -879,19 +1113,21 @@ def detect_rounds(timeline):
                 current["end"] = evt
                 rounds.append(current)
                 current = None
-            # New round starts within current
+            # ── New round preempts current ──
+            elif et == PHASE_STARTED:
+                rounds.append(current)
+                rtype = _round_type_from_phase(evt.get("detail", ""))
+                current = _new_round(rtype, evt) if rtype else None
+            elif et == DELETE_STARTED:
+                rounds.append(current)
+                current = _new_round(ROUND_DELETE, evt)
             elif et == PATCH_PAUSE and current["type"] not in (ROUND_PAUSE,):
                 rounds.append(current)
-                current = {
-                    "type": ROUND_PAUSE,
-                    "start": evt,
-                    "end": None,
-                    "events": [evt],
-                }
+                current = _new_round(ROUND_PAUSE, evt)
             elif et == CREATE and current["type"] == ROUND_RESUME:
-                current["start"] = evt
+                if current["start"] is None or current["start"]["event_type"] != PHASE_STARTED:
+                    current["start"] = evt
 
-    # Flush incomplete round
     if current is not None:
         rounds.append(current)
 
@@ -906,6 +1142,21 @@ def compute_round_duration(rnd):
         if start_ts and end_ts:
             return (end_ts - start_ts).total_seconds(), True
     return None, False
+
+
+def compute_round_elapsed(rnd):
+    """Compute elapsed time for incomplete round (start → last event with timestamp)."""
+    if not rnd["start"] or not rnd["start"]["timestamp"]:
+        return None
+    start_ts = rnd["start"]["timestamp"]
+    last_ts = None
+    for evt in reversed(rnd["events"]):
+        if evt["timestamp"]:
+            last_ts = evt["timestamp"]
+            break
+    if last_ts and last_ts > start_ts:
+        return (last_ts - start_ts).total_seconds()
+    return None
 
 
 # ── Main analysis ────────────────────────────────────────────────────────
@@ -933,6 +1184,7 @@ def analyze(cluster_id, sandbox_name, duration, threshold_sec):
     )
 
     raw = {}
+    controller_image = None
     with ThreadPoolExecutor(max_workers=3) as pool:
         futures = {}
         for name, (qtype, query) in queries.items():
@@ -943,7 +1195,13 @@ def analyze(cluster_id, sandbox_name, duration, threshold_sec):
 
         for fut in as_completed(futures):
             name, qtype = futures[fut]
-            raw[name] = (qtype, fut.result())
+            if qtype == "sls":
+                lines, image_name = fut.result()
+                raw[name] = (qtype, lines)
+                if image_name:
+                    controller_image = image_name
+            else:
+                raw[name] = (qtype, fut.result())
 
     # Parse controller log events
     ctrl_events = []
@@ -999,36 +1257,31 @@ def analyze(cluster_id, sandbox_name, duration, threshold_sec):
     # Detect rounds
     rounds = detect_rounds(timeline)
 
-    # Detect anomalies
+    # Detect anomalies (per-type thresholds)
     anomalies = []
     for i, rnd in enumerate(rounds):
+        effective_threshold = (threshold_sec if threshold_sec is not None
+                               else DEFAULT_THRESHOLDS.get(rnd["type"], 60))
         dur, complete = compute_round_duration(rnd)
-        if dur is not None and dur > threshold_sec:
+        if dur is not None and dur > effective_threshold:
             anomalies.append({
                 "round_index": i,
                 "round_type": rnd["type"],
                 "duration": dur,
-                "threshold": threshold_sec,
+                "threshold": effective_threshold,
             })
         elif not complete and rnd["start"] and rnd["start"]["timestamp"]:
             now = datetime.now().astimezone()
             elapsed = (now - rnd["start"]["timestamp"]).total_seconds()
-            if elapsed > threshold_sec:
+            if elapsed > effective_threshold:
                 anomalies.append({
                     "round_index": i,
                     "round_type": rnd["type"],
                     "duration": elapsed,
-                    "threshold": threshold_sec,
+                    "threshold": effective_threshold,
                     "incomplete": True,
                 })
 
-        # Detect stuck ResumeStageMismatch: Resume round where the pod
-        # shows ContainersResumed=False(ResumeStageMismatch) but the
-        # controller did NOT handle it (no subsequent pod recreate).
-        # This differs from the normal mismatch path (Round 6 style) where
-        # controller detects mismatch, deletes old pod, and recreates.
-        # Abnormal case: Pod stuck in ResumeStageMismatch while Sandbox
-        # status shows Running — can happen in both complete and incomplete rounds.
         if rnd["type"] == ROUND_RESUME:
             has_recreate_after_mismatch = False
             saw_mismatch = False
@@ -1040,14 +1293,13 @@ def analyze(cluster_id, sandbox_name, duration, threshold_sec):
                 if saw_mismatch and evt["event_type"] in (CREATE, AUDIT_POD_CREATE):
                     has_recreate_after_mismatch = True
             if saw_mismatch and not has_recreate_after_mismatch:
-                # Stuck in ResumeStageMismatch without controller recovery
                 already_flagged = any(a["round_index"] == i for a in anomalies)
                 if not already_flagged:
                     anomalies.append({
                         "round_index": i,
                         "round_type": rnd["type"],
                         "duration": dur if dur else None,
-                        "threshold": threshold_sec,
+                        "threshold": effective_threshold,
                         "stuck_resume_mismatch": True,
                     })
 
@@ -1056,6 +1308,7 @@ def analyze(cluster_id, sandbox_name, duration, threshold_sec):
         "sandbox_name": sandbox_name,
         "duration": duration,
         "threshold_seconds": threshold_sec,
+        "controller_image": controller_image,
         "timeline_count": len(timeline),
         "timeline": timeline,
         "rounds": rounds,
@@ -1265,6 +1518,11 @@ def _milestone_events(events):
             deduped.append(evt)
             continue
 
+        # Audit: keep round-ending events (AVAILABLE / PAUSE_SUCCESS)
+        if et in (AVAILABLE, PAUSE_SUCCESS):
+            deduped.append(evt)
+            continue
+
         # Audit pod update/patch: only keep when a KEY condition changed
         if et in (AUDIT_POD_PATCH, AUDIT_POD_UPDATE):
             _, phase, conds = _split_detail(evt.get("detail", "") or "")
@@ -1384,7 +1642,7 @@ def _evt_marker(evt):
     """Return a visual marker for an event based on its type."""
     if evt["event_type"] in (AVAILABLE, PAUSE_SUCCESS):
         return ">>>"
-    if evt["event_type"] in (ERROR, POST_INIT_FAIL, RESUME_MISMATCH, CREATE_FAILED):
+    if evt["event_type"] in (ERROR, POST_INIT_FAIL, RESUME_MISMATCH, CREATE_FAILED, CSI_MOUNT_FAIL):
         return "!!!"
     return ""
 
@@ -1471,14 +1729,16 @@ def _print_round(rnd, index, anomaly_indices, verbose):
     status = ""
     if dur is not None:
         if is_anomaly:
-            status = f" — {fmt_duration(dur)} !!!"
+            status = f" — {fmt_duration(dur)} SLOW"
         else:
             status = f" — {fmt_duration(dur)} OK"
     elif not complete:
+        elapsed = compute_round_elapsed(rnd)
+        elapsed_str = fmt_duration(elapsed) if elapsed is not None else "?"
         if is_anomaly:
-            status = " — incomplete !!!"
+            status = f" — {elapsed_str} incomplete"
         else:
-            status = " — in progress"
+            status = f" — {elapsed_str} in progress"
 
     print(f"\n## Round {index + 1}: {rnd['type']}{status}\n")
 
@@ -1541,14 +1801,42 @@ def _print_header(report, verbose):
     """Print the report header."""
     print("=" * 80)
     print("  Sandbox Lifecycle Diagnosis")
-    print(f"  Cluster:   {report['cluster_id']}")
+    cluster_info = get_cluster_info(report['cluster_id'])
+    cluster_type = cluster_info.get('scene') or cluster_info['type']
+    print(f"  Cluster:   {report['cluster_id']} ({cluster_type})")
     print(f"  Sandbox:   {report['sandbox_name']}")
     print(f"  Duration:  {report['duration']}")
-    print(f"  Threshold: {report['threshold_seconds']}s")
+    ts = report['threshold_seconds']
+    if ts is not None:
+        print(f"  Threshold: {ts}s (override)")
+    else:
+        parts = " ".join(f"{k}:{v}s" for k, v in DEFAULT_THRESHOLDS.items())
+        print(f"  Threshold: {parts}")
     print(f"  Events:    {report['timeline_count']} total "
           f"(ctrl={report['stats']['ctrl_events']}, "
           f"pod_audit={report['stats']['pod_audit_events']}, "
           f"sbx_audit={report['stats']['sbx_audit_events']})")
+    if report['stats']['ctrl_events'] == 0:
+        cluster_info = get_cluster_info(report['cluster_id'])
+        scene = (cluster_info.get('scene') or '').lower()
+        if scene == 'acs':
+            print(f"  [!] Degraded: no controller logs (SLS auth expired, audit-only)")
+        else:
+            print(f"  [!] Warning: no controller log events found")
+    ctrl_image = report.get('controller_image')
+    if ctrl_image:
+        version_match = re.search(r':v?(\d+\.\d+\.\d+)', ctrl_image)
+        if version_match:
+            version_str = version_match.group(1)
+            print(f"  Controller: v{version_str}")
+            parts = version_str.split(".")
+            version_tuple = tuple(int(p) for p in parts)
+            if version_tuple < (0, 5, 16):
+                print(f"  [!] Controller version < v0.5.16, diagnosis may be inaccurate "
+                      f"(missing phase started/finished logs)")
+        else:
+            tag = ctrl_image.rsplit(":", 1)[-1] if ":" in ctrl_image else "unknown"
+            print(f"  Controller: {tag}")
     if verbose:
         print(f"  Mode:      verbose (all events in table format)")
     print(f"  Rounds:    {len(report['rounds'])}")
@@ -1569,6 +1857,28 @@ def _print_summary(report):
         round_types[rnd["type"]] += 1
     for rt, cnt in round_types.items():
         print(f"    {rt}: {cnt}")
+
+    # Per-round table with time
+    if rounds:
+        headers = ["#", "Time", "Type", "Duration", "Status"]
+        rows = []
+        for i, rnd in enumerate(rounds):
+            start_ts = rnd["start"]["timestamp"] if rnd["start"] and rnd["start"]["timestamp"] else None
+            time_str = short_ts(start_ts) if start_ts else "?"
+            dur, complete = compute_round_duration(rnd)
+            if dur is not None:
+                dur_str = fmt_duration(dur)
+            else:
+                elapsed = compute_round_elapsed(rnd)
+                dur_str = fmt_duration(elapsed) if elapsed is not None else "?"
+            is_anomaly = any(a["round_index"] == i for a in anomalies)
+            if complete:
+                status = "SLOW" if is_anomaly else "OK"
+            else:
+                status = "incomplete" if is_anomaly else "in progress"
+            rows.append((str(i + 1), time_str, rnd["type"], dur_str, status))
+        print()
+        print(fmt_table(headers, rows, ["r", "l", "l", "r", "l"]))
 
     if anomalies:
         print(f"\n  Anomalies: {len(anomalies)}")
@@ -1676,8 +1986,9 @@ def main():
         help="Duration to query (default: 24h)"
     )
     parser.add_argument(
-        "--threshold", type=int, default=60,
-        help="Anomaly threshold in seconds (default: 60)"
+        "--threshold", type=int, default=None,
+        help="Override anomaly threshold for all round types "
+             "(default: per-type — Create:30s Pause:10s Resume:30s Delete:30s)"
     )
     parser.add_argument(
         "--verbose", "-v", action="store_true",

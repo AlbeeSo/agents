@@ -27,11 +27,12 @@ Phase 转换由 `calculateStatus()` 在 `sandbox_controller.go` 中完成，不�
 
 关键日志序列:
 ```
+"Sandbox phase started"        phase="Pending"     ← 创建起点（sandbox_controller.go:274）
 "create pod success"           sandbox="ns/name"   ← Pod 创建成功
-"update sandbox status success" sandbox="ns/name"  ← phase=Running, Ready=True（创建完成）
+"update sandbox status success" sandbox="ns/name"  ← phase=Running, Ready.Status=True（创建完成）
 ```
 
-创建完成标志: `phase=Running` 且 `Ready=True`（syncSandboxStatusFromPod 从 Pod Ready 同步）
+创建完成标志: `phase=Running` 且 `Ready.Status=True`（syncSandboxStatusFromPod 从 Pod Ready 同步）
 
 ## 三、休眠流程 (Running → Paused)
 
@@ -52,29 +53,33 @@ SetPause(False) ──► PauseSucceed(True) ──► DeletePod(True)
 
 关键日志序列（正常）:
 ```
-"sandbox pause time reached"                        ← PauseTime 到期触发
-"patch pod paused annotations success"              ← 休眠起点
+"Sandbox phase started"        phase="Paused"       ← 休眠起点（sandbox_controller.go:274）
+"sandbox pause time reached"                        ← PauseTime 到期触发（可能没有）
+"patch pod paused annotations success"              ← 请求底层休眠
 "update sandbox status success"                     ← phase=Paused, SandboxPaused=False/SetPause
 "sandbox is pausing"                                ← 等待 ContainersPaused（可能多次或没有）
-"update sandbox status success"                     ← SandboxPaused=True/PauseSucceed（浅休眠成功）
+"update sandbox status success"                     ← SandboxPaused.Status=True（浅休眠成功）
 "pod is released, and delete it"                    ← 底层实例释放，Reason→DeletePod
 "Delete pod and reserve instance success"           ← 删除 Pod 保留实例
 "update sandbox status success"                     ← phase=Paused, SandboxPaused=True/DeletePod
 ```
 
+休眠完成标志: `phase=Paused` 且 `SandboxPaused.Status=True`（Reason 不作为判断依据）
+
 虚拟化快捷路径: 底层在 SetPause 阶段直接上报 PauseReleased，跳过 PauseSucceed:
 ```
+"Sandbox phase started"        phase="Paused"       ← 休眠起点
 "patch pod paused annotations success"
 "update sandbox status success"                     ← SandboxPaused=False/SetPause
 "sandbox is pausing"                                ← 可能有或没有
 "pod is released during SetPause, skip PauseSucceed and delete it directly"
 "Delete pod and reserve instance success"
-"update sandbox status success"                     ← SandboxPaused=True/DeletePod
+"update sandbox status success"                     ← SandboxPaused.Status=True
 ```
 
 ## 四、唤醒流程 (Paused → Resuming → Running)
 
-前置: `calculateStatus()` 检测 `SandboxPaused condition Status=True && !box.Spec.Paused` → phase=Resuming
+前置: `calculateStatus()` 检测 `SandboxPaused.Status=True && !box.Spec.Paused` → phase=Resuming
 
 路径判断（按代码顺序）:
 1. Pod 正在删除中 → 等待
@@ -87,16 +92,41 @@ SetPause(False) ──► PauseSucceed(True) ──► DeletePod(True)
 ACS 机制: 创建 Pod 带 `recreating` annotation（VK 跳过）→ patch `ContainersPaused=True` + 移除 recreating → VK 调用 PLM resume
 
 ```
+"Sandbox phase started"        phase="Resuming"     ← 唤醒起点（sandbox_controller.go:274）
 "create pod success"                                ← 重新创建 Pod
 "resume and patch pod success with hibernate"       ← 触发 VK resume
-"update sandbox status success"                     ← phase=Running, Ready=True, SandboxResumed=True, RuntimeInitialized=True
+... post-resume 初始化（见下方）...
+"update sandbox status success"                     ← phase=Running, Ready.Status=True, SandboxResumed.Status=True
 ```
 
 ### 路径 B: 浅休眠唤醒
 ```
+"Sandbox phase started"        phase="Resuming"     ← 唤醒起点（sandbox_controller.go:274）
 "remove pod paused annotations success"             ← 移除 pause annotation
-"update sandbox status success"                     ← phase=Running, Ready=True, SandboxResumed=True, RuntimeInitialized=True
+... post-resume 初始化（见下方）...
+"update sandbox status success"                     ← phase=Running, Ready.Status=True, SandboxResumed.Status=True
 ```
+
+唤醒完成标志: `phase=Running` 且 `Ready.Status=True` 且 `SandboxResumed.Status=True`（Reason 不作为判断依据）
+
+### Post-resume 初始化
+唤醒后 Pod Ready 之后，在 phase 切回 Running 之前，会依次执行 runtime 重新初始化和 CSI 动态挂载:
+
+```
+"start to decode init runtime request..."           ← 解码初始化请求
+"will re-init runtime after resume"                 ← 决定重新初始化 runtime
+"sending request to runtime"                        ← HTTP POST http://<podIP>:49983/init (skipRefresh:true)
+"re-init completed after resume"                    ← runtime 初始化完成
+"will re-mount csi storage after resume or upgrade" ← 决定重新挂载 CSI，count=挂载点数量
+"generate csi mount options config for sandbox"     ← 生成挂载配置（每个挂载点一次）
+"execute csi mount command"                         ← 执行挂载（每个挂载点一次，~40-100ms）
+"CSI mount completed successfully"                  ← 单个挂载完成
+"ReCSIMount completed after resume or upgrade"      ← 全部 CSI 挂载完成，输出总 costTime
+"Sandbox phase finished" phase="Resuming"           ← 唤醒阶段结束（sandbox_controller.go:300）
+"Post-resume initialization completed successfully" ← event: PostResumeInitSucceeded
+```
+
+CSI 挂载使用 `nasplugin.csi.alibabacloud.com` 驱动，每个挂载点独立执行。挂载点数量取决于 Sandbox 的 CSI volume 配置。
 
 ### Resume stage mismatch（正常分支，非异常）
 ```
@@ -108,8 +138,10 @@ ACS 机制: 创建 Pod 带 `recreating` annotation（VK 跳过）→ patch `Cont
 ## 五、删除流程 (Terminating)
 
 ```
+"Sandbox Delete started"                            ← 删除起点（sandbox_controller.go:215）
 "delete pod success"                                ← 删除 Pod
-"remove sandbox finalizer success"                  ← 移除 Finalizer，Sandbox 删除完成
+"remove sandbox finalizer success"                  ← 移除 Finalizer
+"Sandbox Delete finished"                           ← 删除完成（sandbox_controller.go:219）
 ```
 
 ## 六、异常判断标准
@@ -118,10 +150,10 @@ ACS 机制: 创建 Pod 带 `recreating` annotation（VK 跳过）→ patch `Cont
 
 | 链路 | 正常耗时 | 阈值 | 起止事件 |
 |------|---------|------|---------|
-| 创建 | ~17s | >60s | `"create pod success"` → status (phase=Running, Ready=True) |
-| 休眠 | <1min | >60s | `"patch pod paused annotations success"` → status (SandboxPaused=True) |
-| 唤醒 | ~15s | >60s | `"create pod success"`/`"remove pod paused annotations success"` → status (phase=Running, Ready=True) |
-| 删除 | <30s | >60s | `"delete pod success"` → `"remove sandbox finalizer success"` |
+| 创建 | ~17s | >30s | `"Sandbox phase started" phase=Pending` → status (phase=Running, Ready.Status=True) |
+| 休眠 | ~4s | >10s | `"Sandbox phase started" phase=Paused` → status (phase=Paused, SandboxPaused.Status=True) |
+| 唤醒 | ~15s | >30s | `"Sandbox phase started" phase=Resuming` → status (phase=Running, Ready.Status=True, SandboxResumed.Status=True) |
+| 删除 | <10s | >30s | `"Sandbox Delete started"` → `"Sandbox Delete finished"` |
 
 常见卡点:
 - 创建: Pod 未进入 Running、create pod failed、CA 证书失败

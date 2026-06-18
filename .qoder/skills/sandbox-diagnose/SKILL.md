@@ -1,41 +1,90 @@
----
-name: sandbox-diagnose
-description: Sandbox 生命周期诊断。分析指定集群中单个 sandbox 的完整生命周期时间线，检测异常。
----
+Sandbox 生命周期诊断。分析指定集群中单个 sandbox 的完整生命周期时间线，检测异常。
 
-# Sandbox 生命周期诊断
-
-分析指定集群中单个 sandbox 的完整生命周期时间线，检测异常。
-
-## 参数
-
-格式: `<cluster-id> <sandbox-name> [duration]`
+参数: $ARGUMENTS (格式: <cluster-id> <sandbox-name> [duration]，例如: cbd6647c1e6d54ac997b03e164b689e85 qingyan-claw-v4-vlv5l 24h)
 
 - cluster-id: 必选
 - sandbox-name: 必选
 - duration: 可选，默认 24h（支持 1h/6h/24h/7d 等格式）
 
-示例: `cbd6647c1e6d54ac997b03e164b689e85 qingyan-claw-v4-vlv5l 24h`
+## 前置依赖：ali CLI 工具
+
+诊断脚本依赖 [Ali Workspace CLI](https://ali-cli.io.alibaba-inc.com/)（阿里内部系统统一命令行工具）查询 SLS 日志和审计日志。
+
+### 安装
+
+```bash
+go install gitlab.alibaba-inc.com/ali-workspace/cli/cmd/ali@latest
+```
+
+默认安装到 `~/go/bin/ali`，确保该目录在 PATH 中。
+
+### 认证机制
+
+ali CLI 采用浏览器 Cookie 认证。首次运行需要鉴权的命令时，会自动打开浏览器完成 BUC 登录（浏览器窗口可能一闪而过）。Cookie 以 AES-256-GCM 加密存储在 `~/Library/Application Support/ali-workspace/sls/` 目录。
+
+Cookie 会过期，过期后再次运行命令会自动触发浏览器重新登录。
+
+### SLS 认证与集群类型
+
+脚本查询 3 个数据源，不同集群类型的认证路径不同：
+
+| 数据源 | ACK 集群 | ACS 集群 |
+|--------|---------|---------|
+| 审计日志 | `ali cs <id> audit` (自动认证) | `ali cs <id> audit` (自动认证) |
+| Controller 日志 | `ali cs <id> sls` (自动认证) | `ali sls meta-k8s-log-cn-<region>` (需独立认证) |
+
+**ACS 集群的 Controller 日志认证**：ACS 集群的控制器运行在元集群中，日志存储在 `meta-k8s-log-cn-<region>` SLS 项目（而非 `acs-meta-k8s-log-cn-<region>`）。脚本会自动通过元集群 ID 刷新认证：
+
+```bash
+# 脚本自动执行，无需手动操作：
+ali cs <meta-cluster-id> sls agent-sandbox-controller --since 1h --page-size 1 '*'
+```
+
+如果自动刷新失败，脚本会输出 `[WARN]` 提示并以审计日志降级模式继续运行。此时 Header 中会显示 `[!] Degraded` 标记。
+
+### 常用命令参考
+
+```bash
+# 查看集群信息（含集群类型、元集群ID）
+ali cs <cluster-id>
+
+# 查询审计日志
+ali cs <cluster-id> audit --since 24h --page-size 50 '<查询语句>'
+
+# 查询 Controller SLS 日志（ACK 集群）
+ali cs <cluster-id> sls agent-sandbox-controller --since 24h --page-size 50 '<查询语句>'
+
+# 直接查询 SLS 项目（需已认证）
+ali sls <project> <logstore> --since 24h --page-size 50 '<查询语句>'
+
+# 访问用户集群
+ali cs <cluster-id> shell "kubectl get pods -n <ns>"
+```
+
+## 生命周期参考
+
+分析基于 memory 中的 `reference-sandbox-lifecycle-logs`，其中包含：
+- Phase 状态机与 Condition 转换
+- 各链路关键日志序列（创建/休眠/唤醒/删除/升级）
+- 异常判断标准（时间阈值）
 
 ## 执行步骤
 
 ### 1. 运行诊断脚本（分段输出避免超出 bash 输出限制）
 
-脚本路径: 本 skill 目录下的 `sandbox-diagnose.py`
-
 脚本支持 `--round` 参数按段输出。必须按以下顺序分段调用：
 
 ```bash
 # 第一步：输出报告头（含 Round 总数）
-python3 <script-path> <cluster-id> <sandbox-name> --since <duration> --threshold 60 --verbose --round header
+python3 ~/.claude/scripts/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round header
 
 # 第二步：逐 Round 输出（每次最多 3 个 Round）
-python3 <script-path> <cluster-id> <sandbox-name> --since <duration> --threshold 60 --verbose --round 1-3
-python3 <script-path> <cluster-id> <sandbox-name> --since <duration> --threshold 60 --verbose --round 4-6
+python3 ~/.claude/scripts/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round 1-3
+python3 ~/.claude/scripts/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round 4-6
 # ... 按 Round 总数继续
 
 # 最后：输出 Summary
-python3 <script-path> <cluster-id> <sandbox-name> --since <duration> --threshold 60 --verbose --round summary
+python3 ~/.claude/scripts/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round summary
 ```
 
 脚本会并行查询 3 个数据源（每次调用都会查询，结果一致）：
@@ -43,37 +92,36 @@ python3 <script-path> <cluster-id> <sandbox-name> --since <duration> --threshold
 - **Pod 审计日志** (audit): Pod 的 create/delete/update/patch 操作
 - **Sandbox CR 审计日志** (audit): Sandbox 的 spec/status 变更
 
-### 2. 展示输出
+### 2. 展示输出（固定格式，必须严格遵守）
 
-直接展示脚本输出，不需要额外分析。输出包含：
-- **Round N: Type — Duration OK/!!!**: 每个生命周期轮次的事件时间线和耗时（每 Round 约 10 行）
-- **Root cause**: 异常根因分析（如 VK 延迟上报 ContainersPaused）
-- **Summary**: 总轮次数、各类型统计、异常列表
+**必须完整展示以下所有段的脚本原始输出，不省略、不改写、不用自己的话替代：**
 
-### 3. 末尾追加 Summary 表格
+1. **Header**: `--round header` 的输出（报告头）
+2. **所有 Rounds**: `--round 1-3`, `--round 4-6`, ... 的输出（每一轮的事件时间线表格，一个都不能省略）
+3. **Summary**: `--round summary` 的输出（汇总表格，含每轮时间、类型、耗时、状态）
 
-在脚本原始输出之后，按类型（Create/Pause/Resume）分别列表汇总：
-
-- Create 表: Round、时间、耗时、备注
-- Pause 表: Round、时间、耗时、备注（如 VK Ready 抖动）
-- Resume 表: Round、时间、耗时、模式（冷唤醒/热唤醒）、备注（如 resume_stage_mismatch 正常分支）
-
-最后给出结论。
+**禁止的行为：**
+- 不要省略任何 Round 的详情表格
+- 不要用自己手写的表格替代脚本输出
+- 不要在脚本输出之外额外添加总结段落
+- 不要只展示 Summary 而跳过 Rounds
 
 ## 异常判断标准
 
+脚本默认使用按类型阈值（可通过 `--threshold <seconds>` 统一覆盖）：
+
 | 链路 | 正常耗时 | 异常阈值 | 起止事件 |
 |------|---------|---------|---------|
-| 创建 | ~17s | >60s | `"create pod success"` → status (phase=Running, Ready=True) |
-| 休眠 | <1min | >60s | `"patch pod paused annotations success"` → status (SandboxPaused=True) |
-| 唤醒 | ~15s | >60s | `"create pod success"` / `"remove pod paused annotations success"` → status (phase=Running, Ready=True) |
-| 删除 | <30s | >60s | `"delete pod success"` → `"remove sandbox finalizer success"` |
-| stuck ResumeStageMismatch | — | 任意 | Pod 卡在 ContainersResumed=False(ResumeStageMismatch)，controller 未重建 Pod |
+| 创建 | ~17s | >30s | `"Sandbox phase started" phase=Pending` → status (phase=Running, Ready.Status=True) |
+| 休眠 | ~4s | >10s | `"Sandbox phase started" phase=Paused` → status (phase=Paused, SandboxPaused.Status=True) |
+| 唤醒 | ~15s | >30s | `"Sandbox phase started" phase=Resuming` → status (phase=Running, Ready.Status=True, SandboxResumed.Status=True) |
+| 删除 | <10s | >30s | `"Sandbox Delete started"` → `"Sandbox Delete finished"` |
 
-注意：controller 日志中的 `resume_stage_mismatch` 后跟 Pod 重建是正常的唤醒分支路径，不计入异常。
-仅当 Pod 持续停留在 ResumeStageMismatch 状态且 controller 未恢复时，才标记为异常。
+注意：`resume_stage_mismatch` 是正常的唤醒分支路径，不计入异常。
 
-## 前置依赖
+## 版本要求
 
-- `ali` CLI 工具（路径: `~/workspace/go/bin/ali`）用于查询 SLS 和审计日志
-- Python 3.6+
+脚本自动从 SLS 日志的 `_image_name_` 字段检测 controller 版本并在 Header 中显示。
+
+- **>= v0.5.16**：完整支持所有诊断特性（`Sandbox phase started/finished`、`Sandbox Delete started/finished` 日志）
+- **< v0.5.16**：Header 中会显示 `[!] Controller version < v0.5.16, diagnosis may be inaccurate` 警告。脚本会降级使用旧事件标志（`create pod success`、`patch pod paused annotations success` 等）作为 round 起点，但精度较低。
