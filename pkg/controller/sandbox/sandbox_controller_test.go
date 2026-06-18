@@ -360,8 +360,9 @@ func TestSandboxReconciler_Reconcile(t *testing.T) {
 			name: "sandbox resuming - pod running transitions to running",
 			sandbox: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      "resuming-sandbox",
-					Namespace: "default",
+					Name:              "resuming-sandbox",
+					Namespace:         "default",
+					CreationTimestamp: metav1.NewTime(time.Date(2026, 6, 1, 0, 0, 0, 0, time.Local)),
 				},
 				Spec: agentsv1alpha1.SandboxSpec{
 					Paused: false,
@@ -397,6 +398,18 @@ func TestSandboxReconciler_Reconcile(t *testing.T) {
 				},
 				Status: corev1.PodStatus{
 					Phase: corev1.PodRunning,
+					Conditions: []corev1.PodCondition{
+						{
+							Type:               corev1.PodReady,
+							Status:             corev1.ConditionTrue,
+							LastTransitionTime: metav1.Now(),
+						},
+						{
+							Type:               corev1.PodConditionType(utils.PodConditionContainersResumed),
+							Status:             corev1.ConditionTrue,
+							LastTransitionTime: metav1.Now(),
+						},
+					},
 				},
 			},
 			expectedPhase: agentsv1alpha1.SandboxRunning,

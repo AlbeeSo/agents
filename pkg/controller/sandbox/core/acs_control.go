@@ -146,6 +146,21 @@ func (r *acsControl) EnsureSandboxUpdated(ctx context.Context, args EnsureFuncAr
 		return nil
 	}
 
+	// If RuntimeInitialized is pending (set during resume), wait for Pod Ready then run Initialize
+	initCond := utils.GetSandboxCondition(newStatus, string(agentsv1alpha1.RuntimeInitialized))
+	if initCond != nil && initCond.Status != metav1.ConditionTrue {
+		pCond := utils.GetPodCondition(&pod.Status, corev1.PodReady)
+		if pCond == nil || pCond.Status != corev1.ConditionTrue {
+			klog.InfoS("Waiting for pod ready before initialization", "sandbox", klog.KObj(box))
+			return nil
+		}
+		if err := r.TraceOperation(ctx, AcsAgentRuntimeInit, box, func() error {
+			return r.initializer.Initialize(ctx, box, newStatus)
+		}); err != nil {
+			return err
+		}
+	}
+
 	// For non-Recreate upgrade policy (e.g., sandbox-manager triggered inplace update via annotation),
 	// perform inplace update directly without entering the full upgrade lifecycle (PreUpgrade -> UpgradePod -> PostUpgrade).
 	if box.Spec.UpgradePolicy == nil || box.Spec.UpgradePolicy.Type != agentsv1alpha1.SandboxUpgradePolicyRecreate {
@@ -379,67 +394,42 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 	}
 
 	if pod.Status.Phase == corev1.PodRunning {
-		pCond := utils.GetPodCondition(&pod.Status, corev1.PodReady)
-		if pCond == nil || pCond.Status == corev1.ConditionFalse {
-			klog.InfoS("pod not ready yet, waiting", "sandbox", klog.KObj(box), "podReadyCondition", pCond)
-			return nil
-		}
-		// 正常情况下，休眠成功 Pod Ready=False，但是，极端场景底层eci-agent不能保证一定上报。
-		// 唤醒时，需要判断 resumedCondition Status=True，主要是为了给休眠成功依旧保持 Pod Ready=True 进行兜底。
+		// ACS pods report ContainersResumed condition; wait until vk confirms resume.
 		if resumedCondition == nil || resumedCondition.Status == corev1.ConditionFalse {
 			klog.InfoS("pod not resumed yet, waiting", "sandbox", klog.KObj(box), "resumedCondition", resumedCondition)
 			return nil
 		}
-		// only pod ready, sandbox transfer to running phase
-		newStatus.Phase = agentsv1alpha1.SandboxRunning
-
-		syncSandboxStatusFromPod(pod, newStatus)
-
-		// Delete all Checkpoint CRs after successful resume (pod is running and ready)
-		r.checkpointControl.Cleanup(ctx, box)
 
 		if !isContainersConsistent(pod, box) {
 			return nil
 		}
 
-		// Perform post-resume initialization: re-init runtime and re-mount dynamic CSI volumes.
-		// After a pause/resume cycle the pod is restored, so runtime and CSI mounts need
-		// to be re-established before marking the sandbox as Ready.
-		if err := r.TraceOperation(ctx, AcsAgentRuntimeInit, box, func() error {
-			return r.initializer.Initialize(ctx, box, newStatus)
-		}); err != nil {
-			klog.ErrorS(err, "post-resume initialization failed", "sandbox", klog.KObj(box))
-			r.recorder.Event(box, corev1.EventTypeWarning, "PostResumeInitFailed",
-				fmt.Sprintf("Failed to perform post-resume initialization (runtime re-init + CSI storage re-mount): %v", err))
-			utils.SetSandboxCondition(newStatus, metav1.Condition{
-				Type:               string(agentsv1alpha1.RuntimeInitialized),
-				Status:             metav1.ConditionFalse,
-				Reason:             agentsv1alpha1.SandboxConditionRuntimeInitReasonFailed,
-				Message:            utils.TruncateConditionMessage(fmt.Sprintf("Runtime initialization failed: %v", err)),
-				LastTransitionTime: metav1.Now(),
-			})
-			return err
-		}
-		r.recorder.Event(box, corev1.EventTypeNormal, "PostResumeInitSucceeded",
-			"Post-resume initialization completed successfully")
-		utils.SetSandboxCondition(newStatus, metav1.Condition{
-			Type:               string(agentsv1alpha1.RuntimeInitialized),
-			Status:             metav1.ConditionTrue,
-			Reason:             agentsv1alpha1.SandboxConditionRuntimeInitReasonSucceeded,
-			Message:            "Runtime initialization completed",
-			LastTransitionTime: metav1.Now(),
-		})
-
-		//同步 ACS 相关配置
+		// Transition sandbox from Resuming to Running
+		newStatus.Phase = agentsv1alpha1.SandboxRunning
+		syncSandboxStatusFromPod(pod, newStatus)
 		syncAcsInfoFromPod(pod, newStatus)
-		// 设置 SandboxResumed Status=True
-		rCond := metav1.Condition{
+
+		// Delete all Checkpoint CRs after successful resume
+		r.checkpointControl.Cleanup(ctx, box)
+
+		// Set SandboxResumed condition to True
+		utils.SetSandboxCondition(newStatus, metav1.Condition{
 			Type:               string(agentsv1alpha1.SandboxConditionResumed),
 			Status:             metav1.ConditionTrue,
 			Reason:             agentsv1alpha1.SandboxResumeReasonResumePod,
 			LastTransitionTime: metav1.Now(),
-		}
-		utils.SetSandboxCondition(newStatus, rCond)
+		})
+
+		// Every resume cycle needs fresh runtime re-init and CSI re-mount.
+		// Set RuntimeInitialized=Pending so EnsureSandboxUpdated will run Initialize
+		// after Pod Ready, regardless of any stale Succeeded from a prior cycle.
+		utils.SetSandboxCondition(newStatus, metav1.Condition{
+			Type:               string(agentsv1alpha1.RuntimeInitialized),
+			Status:             metav1.ConditionFalse,
+			Reason:             agentsv1alpha1.SandboxConditionRuntimeInitReasonPending,
+			Message:            "Waiting for pod ready before initialization",
+			LastTransitionTime: metav1.Now(),
+		})
 	}
 	return nil
 }
