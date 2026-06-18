@@ -54,9 +54,8 @@ import (
 // the gateway via in-cluster networking that does not require this CA.
 const (
 	innerGatewayCAVolumeName = "gateway-cert-volume"
-	innerGatewayCAMountDir   = "/etc/ssl/certs/agent-identity"
 	innerGatewayCASecretKey  = "sandbox-gateway-ca.crt"
-	innerGatewayCAFilePath   = innerGatewayCAMountDir + "/" + innerGatewayCASecretKey
+	innerGatewayCAFilePath   = innerCAMountDir + "/" + innerGatewayCASecretKey
 )
 
 func init() {
@@ -65,7 +64,7 @@ func init() {
 		SecretName:        identity.GatewayCASecretName,
 		SecretDataKey:     innerGatewayCASecretKey,
 		VolumeName:        innerGatewayCAVolumeName,
-		MountPath:         innerGatewayCAMountDir,
+		MountPath:         innerCAMountDir,
 		SubPath:           "", // mount the whole Secret as a directory
 		ReadOnly:          true,
 		ContainerSelector: identity.OnlyMainContainer(),

@@ -46,6 +46,11 @@ func init() {
 				return sidecarutils.IsRuntimeEnabled(sbx, agentsv1alpha1.RuntimeConfigForInjectTrafficProxy) ||
 					identityinner.InnerShouldInjectCABundles(sbx)
 			})
+
+			// Storage CA is enabled when the sandbox declares CSI mount runtime.
+			identity.BindCAEnabledFor(identityinner.StorageCABundleName, func(sbx *agentsv1alpha1.Sandbox) bool {
+				return sidecarutils.IsRuntimeEnabled(sbx, agentsv1alpha1.RuntimeConfigForInjectCsiMount)
+			})
 		}
 	})
 }
