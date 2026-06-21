@@ -27,6 +27,7 @@ COPY --from=builder /go/src/infra-envd/packages/envd/bin/envd /workspace/envd
 COPY --from=builder /go/src/e2b-validation/cmd_v2/sandbox-runtime-storage /workspace/sandbox-runtime-storage
 COPY "../cmd/agent-runtime/entrypoint_inner.sh" /workspace/entrypoint_inner.sh
 COPY ../pkg/agent-runtime/envd-run.sh /workspace/envd-run.sh
+COPY ../pkg/agent-runtime/script/run_with_envs.sh /mnt/envd/run_with_envs.sh
 
-RUN apk add --no-cache bash shadow && addgroup sudo
+RUN apk add --no-cache bash shadow && addgroup sudo && chmod +x /mnt/envd/run_with_envs.sh
 CMD ["sh", "-c", "trap 'exit 0' TERM; tail -f /dev/null & wait"]

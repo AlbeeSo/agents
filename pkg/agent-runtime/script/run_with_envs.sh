@@ -13,12 +13,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# acs_sync_envs.sh - Sync specified environment variables to /etc/profile.d/acs_env.sh
+# run_with_envs.sh - Sync specified environment variables to /etc/profile.d/acs_env.sh
 #
 # This script reads a pipe-separated list of environment variable names from
 # a designated source env var (ACS_SYNC_ENVS), resolves each variable's value
 # in the current container, and persists them to /etc/profile.d/acs_env.sh so
 # that all login shells inherit these variables.
+#
+# When used as an entrypoint wrapper, any arguments after "--" are treated as
+# the user's original command and are exec'd after environment synchronization:
+#
+#   /mnt/envd/run_with_envs.sh -- python app.py
+#
+# If the "--" separator is omitted, the script performs env synchronization
+# and exits, preserving the original standalone behavior.
 #
 # Privilege requirement:
 #   Writing to /etc/profile.d/ requires root permission. When the script is
@@ -28,17 +36,17 @@
 #   a clear error.
 #
 # Note on environment lookup:
-#   When the script is invoked manually with "sudo ./acs_sync_envs.sh" (without
+#   When the script is invoked manually with "sudo ./run_with_envs.sh" (without
 #   "-E"), sudo strips the caller environment, so ACS_SYNC_ENVS and the
 #   variables it references will not be visible. To stay robust, every
 #   variable lookup falls back to PID 1's environment via /proc/1/environ,
 #   which always reflects the original Pod env defined by Kubernetes.
 #
 # Usage:
-#   ACS_SYNC_ENVS="VAR_A|VAR_B|VAR_C" bash acs_sync_envs.sh
+#   ACS_SYNC_ENVS="VAR_A|VAR_B|VAR_C" bash run_with_envs.sh [-- user-cmd args...]
 #
 # The source environment variable name can be overridden:
-#   SYNC_ENVS_SOURCE="MY_CUSTOM_LIST" bash acs_sync_envs.sh
+#   SYNC_ENVS_SOURCE="MY_CUSTOM_LIST" bash run_with_envs.sh [-- user-cmd args...]
 
 set -e
 
@@ -164,5 +172,30 @@ done
 
 # Make the file world-readable so login shells of any user can source it.
 chmod 0644 "$TARGET_FILE" || true
+
+# ---------------------------------------------------------------------------
+# Step 5: Execute the user's original command after the "--" separator.
+#
+# When invoked as a wrapper, arguments following "--" are the original
+# entrypoint. After env synchronization is complete, exec into that command
+# so it replaces this script as PID 1.
+# ---------------------------------------------------------------------------
+USER_CMD=()
+SEPARATOR_FOUND=false
+for arg in "$@"; do
+    if [ "$SEPARATOR_FOUND" = true ]; then
+        USER_CMD+=("$arg")
+    elif [ "$arg" = "--" ]; then
+        SEPARATOR_FOUND=true
+    fi
+done
+
+if [ "$SEPARATOR_FOUND" = true ]; then
+    if [ ${#USER_CMD[@]} -eq 0 ]; then
+        echo "[sync_envs] Error: '--' separator found but no command follows." >&2
+        exit 1
+    fi
+    exec "${USER_CMD[@]}"
+fi
 
 echo "[sync_envs] Done. $SYNCED_COUNT variable(s) written to $TARGET_FILE."
