@@ -615,6 +615,12 @@ func GenerateAcsPodFromSandbox(ctx context.Context, args PodGenerateArgs) (*core
 		pod.Annotations[utils.PodAnnotationPauseMode] = utils.PodAnnotationHibernateMode
 	}
 
+	// ACS sync-envs mechanism: when the annotation is enabled and the main
+	// container uses command-args style, wrap the original entrypoint with
+	// the run_with_envs script so env synchronization happens before the
+	// user's 1st process starts.
+	injectSyncEnvsWrapper(pod)
+
 	// inner code using the controller to inject csi containers
 	// fetch the configmap and parse the configuration based on the controller runtime
 	injectErr := sidecarutils.InjectSandboxRuntimesUsingCache(ctx, box, pod, cli)
@@ -623,6 +629,61 @@ func GenerateAcsPodFromSandbox(ctx context.Context, args PodGenerateArgs) (*core
 		return nil, injectErr
 	}
 	return pod, nil
+}
+
+// injectSyncEnvsWrapper checks the sync-envs-enabled annotation and, if the
+// main container (containers[0]) is using the command-args pattern, performs:
+//  1. Adds ACS_SYNC_ENVS env with all existing env var names joined by "|".
+//  2. Replaces the container command with the run_with_envs wrapper script and
+//     passes the original command+args after a "--" separator, so env
+//     synchronization executes before the user's original entrypoint starts.
+func injectSyncEnvsWrapper(pod *corev1.Pod) {
+	if pod.Annotations[utils.PodAnnotationSyncEnvsEnabled] != utils.True {
+		return
+	}
+	if len(pod.Spec.Containers) == 0 {
+		return
+	}
+	mainContainer := &pod.Spec.Containers[0]
+
+	// The sync-envs wrapper only makes sense for command-args style containers.
+	// If the annotation is enabled but the user does not define a Command,
+	// there is no original entrypoint to exec into after env synchronization,
+	// so the wrapper is skipped explicitly.
+	if len(mainContainer.Command) == 0 {
+		klog.InfoS("sync-envs wrapper skipped: annotation enabled but main container has no Command",
+			"pod", klog.KObj(pod), "container", mainContainer.Name)
+		return
+	}
+
+	// Step 1: Collect all env var names and build the ACS_SYNC_ENVS value
+	envNames := make([]string, 0, len(mainContainer.Env))
+	for _, env := range mainContainer.Env {
+		envNames = append(envNames, env.Name)
+	}
+	syncEnvsValue := strings.Join(envNames, "|")
+
+	// Inject ACS_SYNC_ENVS env var (prepend so it's visible to the wrapper)
+	mainContainer.Env = append([]corev1.EnvVar{
+		{
+			Name:  utils.EnvAcsSyncEnvs,
+			Value: syncEnvsValue,
+		},
+	}, mainContainer.Env...)
+
+	// Step 2: Wrap the original command+args with run_with_envs script.
+	// The script treats everything after "--" as the user's original entrypoint:
+	//   /mnt/envd/run_with_envs.sh -- <original command> <original args>
+	originalCommand := mainContainer.Command
+	originalArgs := mainContainer.Args
+
+	newArgs := make([]string, 0, 1+len(originalCommand)+len(originalArgs))
+	newArgs = append(newArgs, "--")
+	newArgs = append(newArgs, originalCommand...)
+	newArgs = append(newArgs, originalArgs...)
+
+	mainContainer.Command = []string{utils.AcsSyncEnvsScript}
+	mainContainer.Args = newArgs
 }
 
 func (r *acsControl) resumeAcsPod(ctx context.Context, pod *corev1.Pod) error {

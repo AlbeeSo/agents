@@ -20,6 +20,11 @@ if [ ! -f "./envd" ]; then
     exit 1
 fi
 
+if [ ! -f "./run_with_envs.sh" ]; then
+    echo "Error: run_with_envs.sh file not found in current directory" >&2
+    exit 1
+fi
+
 # Copy files to target directory with error checking
 cp ./envd-run.sh "$ENVD_DIR/" || {
     echo "Error: Failed to copy envd-run.sh to $ENVD_DIR" >&2
@@ -36,6 +41,11 @@ cp ./sandbox-runtime-storage "$ENVD_DIR/" || {
     exit 1
 }
 
+cp ./run_with_envs.sh "$ENVD_DIR/" || {
+    echo "Error: Failed to copy run_with_envs.sh to $ENVD_DIR" >&2
+    exit 1
+}
+
 chmod +x "$ENVD_DIR/envd-run.sh" || {
     echo "Error: Failed to make $ENVD_DIR/envd-run.sh executable" >&2
     exit 1
@@ -48,6 +58,11 @@ chmod +x "$ENVD_DIR/envd" || {
 
 chmod +x "$ENVD_DIR/sandbox-runtime-storage" || {
     echo "Error: Failed to make $ENVD_DIR/sandbox-runtime-storage executable" >&2
+    exit 1
+}
+
+chmod +x "$ENVD_DIR/run_with_envs.sh" || {
+    echo "Error: Failed to make $ENVD_DIR/run_with_envs.sh executable" >&2
     exit 1
 }
 

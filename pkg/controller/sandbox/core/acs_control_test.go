@@ -34,6 +34,252 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestInjectSyncEnvsWrapper(t *testing.T) {
+	tests := []struct {
+		name            string
+		pod             *corev1.Pod
+		expectCommand   []string
+		expectArgs      []string
+		expectEnvName   string
+		expectEnvValue  string
+		expectUnchanged bool // if true, pod should not be modified
+	}{
+		{
+			name: "annotation not present, should not modify pod",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{Name: "main", Command: []string{"sh", "-c", "start.sh"}, Args: []string{"--port=8080"}},
+					},
+				},
+			},
+			expectUnchanged: true,
+		},
+		{
+			name: "annotation set to false, should not modify pod",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						utils.PodAnnotationSyncEnvsEnabled: "false",
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{Name: "main", Command: []string{"sh", "-c", "start.sh"}},
+					},
+				},
+			},
+			expectUnchanged: true,
+		},
+		{
+			name: "annotation true but no containers, should not panic",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						utils.PodAnnotationSyncEnvsEnabled: utils.True,
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{},
+				},
+			},
+			expectUnchanged: true,
+		},
+		{
+			name: "annotation true but main container has no command, should not modify",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						utils.PodAnnotationSyncEnvsEnabled: utils.True,
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{Name: "main", Image: "nginx:latest"},
+					},
+				},
+			},
+			expectUnchanged: true,
+		},
+		{
+			name: "annotation true, command-args with no existing envs",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						utils.PodAnnotationSyncEnvsEnabled: utils.True,
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{Name: "main", Command: []string{"sh", "-c", "start.sh"}, Args: []string{"--port=8080"}},
+					},
+				},
+			},
+			expectCommand:  []string{utils.AcsSyncEnvsScript},
+			expectArgs:     []string{"--", "sh", "-c", "start.sh", "--port=8080"},
+			expectEnvName:  utils.EnvAcsSyncEnvs,
+			expectEnvValue: "",
+		},
+		{
+			name: "annotation true, command-args with existing envs",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						utils.PodAnnotationSyncEnvsEnabled: utils.True,
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name:    "main",
+							Command: []string{"/bin/bash", "run.sh"},
+							Args:    []string{"arg1", "arg2"},
+							Env: []corev1.EnvVar{
+								{Name: "HOME", Value: "/root"},
+								{Name: "PATH", Value: "/usr/bin"},
+								{Name: "APP_PORT", Value: "8080"},
+							},
+						},
+					},
+				},
+			},
+			expectCommand:  []string{utils.AcsSyncEnvsScript},
+			expectArgs:     []string{"--", "/bin/bash", "run.sh", "arg1", "arg2"},
+			expectEnvName:  utils.EnvAcsSyncEnvs,
+			expectEnvValue: "HOME|PATH|APP_PORT",
+		},
+		{
+			name: "annotation true, command only without args",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						utils.PodAnnotationSyncEnvsEnabled: utils.True,
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name:    "main",
+							Command: []string{"/entrypoint.sh"},
+							Env: []corev1.EnvVar{
+								{Name: "FOO", Value: "bar"},
+							},
+						},
+					},
+				},
+			},
+			expectCommand:  []string{utils.AcsSyncEnvsScript},
+			expectArgs:     []string{"--", "/entrypoint.sh"},
+			expectEnvName:  utils.EnvAcsSyncEnvs,
+			expectEnvValue: "FOO",
+		},
+		{
+			name: "annotation true, does not affect sidecar containers",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Annotations: map[string]string{
+						utils.PodAnnotationSyncEnvsEnabled: utils.True,
+					},
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name:    "main",
+							Command: []string{"python", "app.py"},
+							Env: []corev1.EnvVar{
+								{Name: "ENV1", Value: "v1"},
+							},
+						},
+						{
+							Name:    "sidecar",
+							Command: []string{"sidecar-bin"},
+							Env: []corev1.EnvVar{
+								{Name: "SIDECAR_ENV", Value: "val"},
+							},
+						},
+					},
+				},
+			},
+			expectCommand:  []string{utils.AcsSyncEnvsScript},
+			expectArgs:     []string{"--", "python", "app.py"},
+			expectEnvName:  utils.EnvAcsSyncEnvs,
+			expectEnvValue: "ENV1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Deep copy to compare for unchanged cases
+			originalPod := tt.pod.DeepCopy()
+
+			injectSyncEnvsWrapper(tt.pod)
+
+			if tt.expectUnchanged {
+				// Verify containers were not modified
+				if len(tt.pod.Spec.Containers) != len(originalPod.Spec.Containers) {
+					t.Fatalf("expected containers unchanged, got different length")
+				}
+				for i := range tt.pod.Spec.Containers {
+					if len(tt.pod.Spec.Containers[i].Command) != len(originalPod.Spec.Containers[i].Command) {
+						t.Fatalf("expected command unchanged for container %d", i)
+					}
+					if len(tt.pod.Spec.Containers[i].Env) != len(originalPod.Spec.Containers[i].Env) {
+						t.Fatalf("expected env unchanged for container %d", i)
+					}
+				}
+				return
+			}
+
+			mainContainer := tt.pod.Spec.Containers[0]
+
+			// Verify command
+			if len(mainContainer.Command) != len(tt.expectCommand) {
+				t.Fatalf("expected command %v, got %v", tt.expectCommand, mainContainer.Command)
+			}
+			for i, cmd := range mainContainer.Command {
+				if cmd != tt.expectCommand[i] {
+					t.Fatalf("expected command[%d]=%q, got %q", i, tt.expectCommand[i], cmd)
+				}
+			}
+
+			// Verify args
+			if len(mainContainer.Args) != len(tt.expectArgs) {
+				t.Fatalf("expected args %v, got %v", tt.expectArgs, mainContainer.Args)
+			}
+			for i, arg := range mainContainer.Args {
+				if arg != tt.expectArgs[i] {
+					t.Fatalf("expected args[%d]=%q, got %q", i, tt.expectArgs[i], arg)
+				}
+			}
+
+			// Verify ACS_SYNC_ENVS env var is the first env
+			if len(mainContainer.Env) == 0 {
+				t.Fatal("expected at least one env var (ACS_SYNC_ENVS)")
+			}
+			firstEnv := mainContainer.Env[0]
+			if firstEnv.Name != tt.expectEnvName {
+				t.Fatalf("expected first env name=%q, got %q", tt.expectEnvName, firstEnv.Name)
+			}
+			if firstEnv.Value != tt.expectEnvValue {
+				t.Fatalf("expected first env value=%q, got %q", tt.expectEnvValue, firstEnv.Value)
+			}
+
+			// Verify sidecar containers are not affected
+			for i := 1; i < len(tt.pod.Spec.Containers); i++ {
+				if len(tt.pod.Spec.Containers[i].Command) != len(originalPod.Spec.Containers[i].Command) {
+					t.Fatalf("sidecar container %d command was unexpectedly modified", i)
+				}
+				if len(tt.pod.Spec.Containers[i].Env) != len(originalPod.Spec.Containers[i].Env) {
+					t.Fatalf("sidecar container %d env was unexpectedly modified", i)
+				}
+			}
+		})
+	}
+}
+
 func TestIsContainsPodPausedAnnotations(t *testing.T) {
 	testCases := []struct {
 		name     string
@@ -3328,6 +3574,158 @@ func TestGenerateAcsPodFromSandbox(t *testing.T) {
 				if pod.Annotations[utils.PodAnnotationSandboxPersistentContent] != "/data,/config,/home" {
 					t.Errorf("Expected persistent content annotation to be /data,/config,/home, got %s",
 						pod.Annotations[utils.PodAnnotationSandboxPersistentContent])
+				}
+			},
+		},
+		{
+			name: "sync-envs-enabled with command-args style, wraps command with run_with_envs",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "test-sandbox",
+					Namespace:         "default",
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Time{Time: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)},
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							ObjectMeta: metav1.ObjectMeta{
+								Annotations: map[string]string{
+									utils.PodAnnotationSyncEnvsEnabled: utils.True,
+								},
+							},
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name:    "main",
+										Image:   "app:latest",
+										Command: []string{"/bin/sh", "-c", "start.sh"},
+										Args:    []string{"--port=8080"},
+										Env: []corev1.EnvVar{
+											{Name: "HOME", Value: "/root"},
+											{Name: "APP_PORT", Value: "8080"},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			revision: "rev-001",
+			wantErr:  false,
+			validate: func(t *testing.T, pod *corev1.Pod) {
+				main := pod.Spec.Containers[0]
+				// Command should be replaced with run_with_envs script
+				if len(main.Command) != 1 || main.Command[0] != utils.AcsSyncEnvsScript {
+					t.Errorf("Expected command=[%s], got %v", utils.AcsSyncEnvsScript, main.Command)
+				}
+				// Args should contain original command + original args
+				expectedArgs := []string{"--", "/bin/sh", "-c", "start.sh", "--port=8080"}
+				if len(main.Args) != len(expectedArgs) {
+					t.Fatalf("Expected args %v, got %v", expectedArgs, main.Args)
+				}
+				for i, arg := range expectedArgs {
+					if main.Args[i] != arg {
+						t.Errorf("Expected args[%d]=%q, got %q", i, arg, main.Args[i])
+					}
+				}
+				// First env should be ACS_SYNC_ENVS with env names joined by "|"
+				if main.Env[0].Name != utils.EnvAcsSyncEnvs {
+					t.Errorf("Expected first env name=%q, got %q", utils.EnvAcsSyncEnvs, main.Env[0].Name)
+				}
+				if main.Env[0].Value != "HOME|APP_PORT" {
+					t.Errorf("Expected ACS_SYNC_ENVS value=%q, got %q", "HOME|APP_PORT", main.Env[0].Value)
+				}
+			},
+		},
+		{
+			name: "sync-envs-enabled without command (not command-args style), should not wrap",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "test-sandbox",
+					Namespace:         "default",
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Time{Time: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)},
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							ObjectMeta: metav1.ObjectMeta{
+								Annotations: map[string]string{
+									utils.PodAnnotationSyncEnvsEnabled: utils.True,
+								},
+							},
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name:  "main",
+										Image: "nginx:latest",
+										// No Command set — not command-args style
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			revision: "rev-001",
+			wantErr:  false,
+			validate: func(t *testing.T, pod *corev1.Pod) {
+				main := pod.Spec.Containers[0]
+				// Command should remain empty (not wrapped)
+				if len(main.Command) != 0 {
+					t.Errorf("Expected empty command, got %v", main.Command)
+				}
+				// No ACS_SYNC_ENVS env should be injected
+				for _, env := range main.Env {
+					if env.Name == utils.EnvAcsSyncEnvs {
+						t.Errorf("Did not expect ACS_SYNC_ENVS to be injected when command is not set")
+					}
+				}
+			},
+		},
+		{
+			name: "sync-envs-enabled annotation not set, should not wrap even with command",
+			box: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "test-sandbox",
+					Namespace:         "default",
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Time{Time: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)},
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name:    "main",
+										Image:   "app:latest",
+										Command: []string{"/entrypoint.sh"},
+										Env: []corev1.EnvVar{
+											{Name: "FOO", Value: "bar"},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			revision: "rev-001",
+			wantErr:  false,
+			validate: func(t *testing.T, pod *corev1.Pod) {
+				main := pod.Spec.Containers[0]
+				// Command should remain unchanged
+				if len(main.Command) != 1 || main.Command[0] != "/entrypoint.sh" {
+					t.Errorf("Expected command=[\"/entrypoint.sh\"], got %v", main.Command)
+				}
+				// No ACS_SYNC_ENVS env should be injected
+				for _, env := range main.Env {
+					if env.Name == utils.EnvAcsSyncEnvs {
+						t.Errorf("Did not expect ACS_SYNC_ENVS to be injected when annotation is not set")
+					}
 				}
 			},
 		},

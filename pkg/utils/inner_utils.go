@@ -64,6 +64,20 @@ const (
 	PodAnnotationEnableAutoCreateSandbox = "alibabacloud.com/enable-auto-create-sandbox"
 	PodAnnotationPauseTime               = "alibabacloud.com/pause-timestamp"
 	PodAnnotationShutdownTime            = "alibabacloud.com/shutdown-timestamp"
+
+	// PodAnnotationSyncEnvsEnabled enables the env-sync wrapper mechanism.
+	// When set to "true", the controller wraps the main container's command
+	// with the run_with_envs script that synchronizes environment variables
+	// before launching the user's original entrypoint.
+	PodAnnotationSyncEnvsEnabled = "sandbox.ops.alibabacloud.com/sync-envs-enabled"
+
+	// AcsSyncEnvsScript is the built-in wrapper script that performs env
+	// synchronization before exec-ing into the user's original command.
+	AcsSyncEnvsScript = "/mnt/envd/run_with_envs.sh"
+
+	// EnvAcsSyncEnvs is the environment variable injected into the main
+	// container. Its value is a "|" separated list of all env var names.
+	EnvAcsSyncEnvs = "ACS_SYNC_ENVS"
 )
 
 func InjectResumedPod(box *agentsv1alpha1.Sandbox, pod *corev1.Pod) {
