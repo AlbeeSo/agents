@@ -157,7 +157,7 @@ func (in *AuditWebhook) DeepCopyInto(out *AuditWebhook) {
 	}
 	if in.Timeout != nil {
 		in, out := &in.Timeout, &out.Timeout
-		*out = new(v1.Duration)
+		*out = new(metav1.Duration)
 		**out = **in
 	}
 }
