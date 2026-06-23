@@ -41,15 +41,16 @@ ORIGIN_REMOTE="origin"
 MASTER_BRANCH="master"
 DEVELOP_BRANCH="develop"
 
-LAST_SYNC_FILE="$(cd "$(dirname "$0")" && pwd)/.last-sync-master"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+LAST_SYNC_FILE="${REPO_ROOT}/hack/.last-sync-master"
 ORIGINAL_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD)
 
-# Read last sync hash before switching branches (file lives on develop, not master)
-if [[ ! -f "${LAST_SYNC_FILE}" ]]; then
-    echo "    ❌ 未找到 ${LAST_SYNC_FILE}，请先创建该文件并写入上次同步的 master commit hash。"
+# Read last sync hash from origin/develop (not local file, which varies by branch)
+LAST_SYNC_REF="${ORIGIN_REMOTE}/${DEVELOP_BRANCH}:hack/.last-sync-master"
+if ! LAST_SYNC=$(git show "${LAST_SYNC_REF}" 2>/dev/null | tr -d '[:space:]'); then
+    echo "    ❌ 无法从 ${LAST_SYNC_REF} 读取上次同步点，请确认 origin/develop 上存在 hack/.last-sync-master 文件。"
     exit 1
 fi
-LAST_SYNC=$(tr -d '[:space:]' < "${LAST_SYNC_FILE}")
 
 cleanup() {
     echo ""
