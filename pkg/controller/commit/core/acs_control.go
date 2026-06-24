@@ -29,7 +29,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	agentsapiv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/utils"
 	commitutil "github.com/openkruise/agents/pkg/utils/commit"
 	"github.com/openkruise/agents/pkg/utils/provider"
@@ -43,6 +43,11 @@ var (
 
 func init() {
 	flag.DurationVar(&defaultCommitPollInterval, "commit-poll-interval", defaultCommitPollInterval, "Default commit poll interval.")
+	RegisterCommitControl(CommitControlFactory{
+		Name:     AcsControlName,
+		Required: false, // optional: depends on provider availability
+		New:      newAcsControl,
+	})
 }
 
 type acsControl struct {
@@ -51,12 +56,12 @@ type acsControl struct {
 	Provider provider.Provider
 }
 
-func newAcsControl(c client.Client, record record.EventRecorder) (CommitControl, error) {
-	provider, err := provider.NewProvider()
+func newAcsControl(c client.Client, recorder record.EventRecorder) (CommitControl, error) {
+	p, err := provider.NewProvider()
 	if err != nil {
 		return nil, err
 	}
-	return &acsControl{Client: c, Provider: provider, Recorder: record}, nil
+	return &acsControl{Client: c, Provider: p, Recorder: recorder}, nil
 }
 
 func (r *acsControl) EnsureCommitRunning(ctx context.Context, args *EnsureFuncArgs) (time.Duration, error) {
@@ -64,9 +69,8 @@ func (r *acsControl) EnsureCommitRunning(ctx context.Context, args *EnsureFuncAr
 	var requeueAfter time.Duration
 	if _, ok := commit.Annotations[utils.CommitAnnotationModeKey]; !ok {
 		patch := fmt.Sprintf(`{"metadata":{"annotations":{"%s":"%s"}}}`, utils.CommitAnnotationModeKey, AcsControlName)
-		rcvObject := &agentsapiv1alpha1.Commit{ObjectMeta: metav1.ObjectMeta{Namespace: commit.Namespace, Name: commit.Name}}
-		err := r.Patch(ctx, rcvObject, client.RawPatch(types.MergePatchType, []byte(patch)))
-		if err != nil {
+		rcvObject := &agentsv1alpha1.Commit{ObjectMeta: metav1.ObjectMeta{Namespace: commit.Namespace, Name: commit.Name}}
+		if err := r.Patch(ctx, rcvObject, client.RawPatch(types.MergePatchType, []byte(patch))); err != nil {
 			klog.ErrorS(err, "patch annotations failed", "commit", klog.KObj(commit))
 			return requeueAfter, err
 		}
@@ -82,13 +86,13 @@ func (r *acsControl) EnsureCommitRunning(ctx context.Context, args *EnsureFuncAr
 		if !retry {
 			r.Recorder.Eventf(commit, corev1.EventTypeWarning, commitutil.EventCommitFailed, "Failed to create commit %s", newErr.Error())
 			now := metav1.Now()
-			args.NewStatus.Phase = agentsapiv1alpha1.CommitPhaseFailed
+			args.NewStatus.Phase = agentsv1alpha1.CommitPhaseFailed
 			args.NewStatus.CompletionTime = &now
 			return requeueAfter, nil
 		}
 		return requeueAfter, err
 	}
-	args.NewStatus.Phase = agentsapiv1alpha1.CommitPhaseRunning
+	args.NewStatus.Phase = agentsv1alpha1.CommitPhaseRunning
 	args.NewStatus.CommitID = commitId
 	now := metav1.Now()
 	args.NewStatus.StartTime = &now
@@ -105,14 +109,14 @@ func (r *acsControl) EnsureCommitUpdated(ctx context.Context, args *EnsureFuncAr
 		if !retry {
 			r.Recorder.Eventf(commit, corev1.EventTypeWarning, commitutil.EventCommitFailed, "Failed to get commit %s", newErr.Error())
 			now := metav1.Now()
-			args.NewStatus.Phase = agentsapiv1alpha1.CommitPhaseFailed
+			args.NewStatus.Phase = agentsv1alpha1.CommitPhaseFailed
 			args.NewStatus.CompletionTime = &now
 			return requeueAfter, nil
 		}
 		return requeueAfter, err
 	}
 	args.NewStatus = &remoteCommit.Status
-	if remoteCommit.Status.Phase == agentsapiv1alpha1.CommitPhaseRunning {
+	if remoteCommit.Status.Phase == agentsv1alpha1.CommitPhaseRunning {
 		return defaultCommitPollInterval, nil
 	}
 	return requeueAfter, nil
@@ -133,7 +137,7 @@ func (r *acsControl) EnsureCommitDeleted(ctx context.Context, args *EnsureFuncAr
 		return requeueAfter, newErr
 	}
 	klog.InfoS("EnsureCommitDeleted success", "commit", klog.KObj(commit))
-	_, err := utils.PatchFinalizer(ctx, r.Client, commit, utils.RemoveFinalizerOpType, agentsapiv1alpha1.CommitFinalizer)
+	_, err := utils.PatchFinalizer(ctx, r.Client, commit, utils.RemoveFinalizerOpType, agentsv1alpha1.CommitFinalizer)
 	if err != nil {
 		klog.ErrorS(err, "remove commit finalizer failed", klog.KObj(commit))
 		return requeueAfter, err

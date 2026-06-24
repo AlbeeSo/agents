@@ -429,7 +429,7 @@ func TestGetControl_Default(t *testing.T) {
 	}
 	commit := newCommit("test", "default", agentsv1alpha1.CommitPhasePending)
 
-	ctrl, err := r.getControl(commit)
+	ctrl, err := r.getControl(commit, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -451,7 +451,7 @@ func TestGetControl_AnnotationMode(t *testing.T) {
 		utils.CommitAnnotationModeKey: "custom",
 	}
 
-	ctrl, err := r.getControl(commit)
+	ctrl, err := r.getControl(commit, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -471,7 +471,7 @@ func TestGetControl_UnknownMode(t *testing.T) {
 		utils.CommitAnnotationModeKey: "nonexistent",
 	}
 
-	_, err := r.getControl(commit)
+	_, err := r.getControl(commit, nil)
 	if err == nil {
 		t.Error("expected error for unknown mode")
 	}
@@ -483,7 +483,7 @@ func TestGetControl_EmptyDefault(t *testing.T) {
 	}
 	commit := newCommit("test", "default", agentsv1alpha1.CommitPhasePending)
 
-	_, err := r.getControl(commit)
+	_, err := r.getControl(commit, nil)
 	if err == nil {
 		t.Error("expected error when default common control is missing")
 	}
@@ -574,7 +574,7 @@ func TestGetControl_AnnotationModeEmptyValue(t *testing.T) {
 		utils.CommitAnnotationModeKey: "",
 	}
 
-	ctrl, err := r.getControl(commit)
+	ctrl, err := r.getControl(commit, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

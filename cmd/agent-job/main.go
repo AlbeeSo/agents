@@ -24,7 +24,7 @@ import (
 
 	"k8s.io/klog/v2"
 
-	jobutil "github.com/openkruise/agents/pkg/job"
+	jobutil "github.com/openkruise/agents/pkg/controller/commit/job"
 )
 
 func main() {

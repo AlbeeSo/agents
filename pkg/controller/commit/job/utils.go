@@ -18,12 +18,16 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/docker/go-units"
 )
 
 const (
@@ -119,4 +123,46 @@ func GetCommitCondition(ctx context.Context, pod *corev1.Pod) *metav1.Condition 
 		}
 	}
 	return nil
+}
+
+// ImageInfo represents the parsed output of nerdctl image inspect.
+type ImageInfo struct {
+	CreatedAt     string `json:"CreatedAt"`
+	CreatedSince  string `json:"CreatedSince"`
+	Digest        string `json:"Digest"`
+	ID            string `json:"ID"`
+	Repository    string `json:"Repository"`
+	Tag           string `json:"Tag"`
+	Name          string `json:"Name"`
+	Size          string `json:"Size"`
+	SizeInt64     int64
+	BlobSize      string `json:"BlobSize"`
+	BlobSizeInt64 int64
+	Platform      string `json:"Platform"`
+}
+
+// GetImageSizeInfo parses nerdctl image list JSON output and returns the ImageInfo
+// for the given imageRef.
+func GetImageSizeInfo(imageRef string, imageInfo string) (*ImageInfo, error) {
+	lines := strings.Split(strings.TrimSpace(imageInfo), "\n")
+	for _, line := range lines {
+		var img ImageInfo
+		if err := json.Unmarshal([]byte(line), &img); err != nil {
+			continue
+		}
+		if img.Name == imageRef {
+			size, err := units.FromHumanSize(img.Size)
+			if err != nil {
+				return nil, err
+			}
+			blobSize, err := units.FromHumanSize(img.BlobSize)
+			if err != nil {
+				return nil, err
+			}
+			img.SizeInt64 = size
+			img.BlobSizeInt64 = blobSize
+			return &img, nil
+		}
+	}
+	return nil, fmt.Errorf("image not found: %s", imageRef)
 }
