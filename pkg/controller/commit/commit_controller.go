@@ -19,7 +19,6 @@ package commit
 import (
 	"context"
 	"flag"
-	"fmt"
 	"reflect"
 	"time"
 
