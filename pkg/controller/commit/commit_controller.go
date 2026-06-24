@@ -194,29 +194,6 @@ func (r *CommitReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	}
 }
 
-func (r *CommitReconciler) getControl(commit *agentsv1alpha1.Commit, pod *corev1.Pod) (core.CommitControl, error) {
-	if mode, ok := commit.Annotations[utils.CommitAnnotationModeKey]; ok && mode != "" {
-		control, ok := r.controls[mode]
-		if !ok {
-			return nil, fmt.Errorf("commit mode(%s) control not found", mode)
-		}
-		return control, nil
-	}
-	// ACS user cluster: route to acs control if pod has ACS instance annotation
-	if pod != nil && !utils.IsACSSuperPod(pod) {
-		if value, ok := pod.Annotations[utils.PodAnnotationAcsInstanceId]; ok && value != "" {
-			if control, ok := r.controls[core.AcsControlName]; ok {
-				return control, nil
-			}
-		}
-	}
-	control, ok := r.controls[core.CommonControlName]
-	if !ok {
-		return nil, fmt.Errorf("commit mode(%s) control not found", core.CommonControlName)
-	}
-	return control, nil
-}
-
 func (r *CommitReconciler) handleCommitDelete(ctx context.Context, args *core.EnsureFuncArgs, control core.CommitControl) (ctrl.Result, error) {
 	log := log.FromContext(ctx)
 	commit := args.Commit
