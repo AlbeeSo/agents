@@ -2,12 +2,15 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -4550,4 +4553,527 @@ func TestEnsureSandboxResumed_WaitingConditions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAcsPodResetReuser_Reuse(t *testing.T) {
+	tests := []struct {
+		name        string
+		sandbox     *agentsv1alpha1.Sandbox
+		pod         *corev1.Pod
+		expectError string
+	}{
+		{
+			name: "patches pod with ACS reset-request annotation",
+			sandbox: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-1", Namespace: "default"},
+				Status:     agentsv1alpha1.SandboxStatus{ReuseCount: 4},
+			},
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-1", Namespace: "default"},
+			},
+		},
+		{
+			name: "patches pod with ACS annotation when ReuseCount is zero",
+			sandbox: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-2", Namespace: "default"},
+				Status:     agentsv1alpha1.SandboxStatus{ReuseCount: 0},
+			},
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-2", Namespace: "default"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			objs := []client.Object{tt.pod}
+			reuser := NewAcsPodResetReuser(newFakeClient(objs...))
+
+			err := reuser.Reuse(context.TODO(), tt.sandbox, tt.pod)
+
+			if tt.expectError != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.expectError)
+				return
+			}
+			require.NoError(t, err)
+
+			updated := &corev1.Pod{}
+			reuserImpl := reuser.(*AcsPodResetReuser)
+			err = reuserImpl.client.Get(context.TODO(), client.ObjectKeyFromObject(tt.sandbox), updated)
+			require.NoError(t, err)
+
+			// Verify the ACS annotation key is used
+			raw := updated.Annotations[utils.PodAnnotationAcsResetRequest]
+			require.NotEmpty(t, raw, "ACS reset-request annotation should be set")
+
+			// Verify the community annotation key is NOT used
+			communityRaw := updated.Annotations[annotationResetRequest]
+			assert.Empty(t, communityRaw, "community reset-request annotation should not be set")
+
+			var req ResetRequest
+			require.NoError(t, json.Unmarshal([]byte(raw), &req))
+			expectedResetID := fmt.Sprintf("%d", tt.sandbox.Status.ReuseCount+1)
+			assert.Equal(t, expectedResetID, req.ResetID)
+			assert.NotEmpty(t, req.RequestTime)
+
+			// Verify requestTime is valid RFC3339
+			_, parseErr := time.Parse(time.RFC3339, req.RequestTime)
+			assert.NoError(t, parseErr, "requestTime should be valid RFC3339")
+		})
+	}
+}
+
+func TestAcsPodResetReuser_Reuse_PatchError(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = agentsv1alpha1.AddToScheme(scheme)
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-1", Namespace: "default"},
+	}
+
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(pod).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(_ context.Context, _ client.WithWatch, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
+				return fmt.Errorf("patch denied")
+			},
+		}).Build()
+
+	reuser := NewAcsPodResetReuser(fakeClient)
+	sandbox := &agentsv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-1", Namespace: "default"},
+	}
+
+	err := reuser.Reuse(context.TODO(), sandbox, pod)
+
+	require.Error(t, err)
+	assert.True(t, IsRetriable(err))
+	assert.Contains(t, err.Error(), "failed to patch pod with ACS reset request")
+}
+
+func TestAcsPodResetReuser_IsReuseComplete(t *testing.T) {
+	// Helper to build a Pod with ResetComplete condition and matching reset-request annotation.
+	buildPod := func(condStatus corev1.ConditionStatus, condReason, condMessage, resetID string) *corev1.Pod {
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "sbx-acs-1",
+				Namespace: "default",
+			},
+			Status: corev1.PodStatus{
+				Conditions: []corev1.PodCondition{
+					{
+						Type:    PodConditionResetComplete,
+						Status:  condStatus,
+						Reason:  condReason,
+						Message: condMessage,
+					},
+				},
+			},
+		}
+		if resetID != "" {
+			pod.Annotations = map[string]string{
+				utils.PodAnnotationAcsResetRequest: fmt.Sprintf(`{"resetID":"%s","requestTime":"2026-01-01T00:00:00Z"}`, resetID),
+			}
+		}
+		return pod
+	}
+
+	tests := []struct {
+		name           string
+		pod            *corev1.Pod
+		expectComplete bool
+		expectError    string
+	}{
+		{
+			name: "no condition - not complete",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-1", Namespace: "default"},
+			},
+		},
+		{
+			name:           "condition status True with ResetSucceeded and matching resetID - complete",
+			pod:            buildPod(corev1.ConditionTrue, PodConditionResetReasonSucceeded, `{"resetID":"7","startTime":"t1","finishTime":"t2","error":""}`, "7"),
+			expectComplete: true,
+		},
+		{
+			name:        "condition status False with ResetFailed and matching resetID - returns error",
+			pod:         buildPod(corev1.ConditionFalse, PodConditionResetReasonFailed, `{"resetID":"7","startTime":"t1","finishTime":"t2","error":"cleanup process exited with code 1"}`, "7"),
+			expectError: "cleanup process exited with code 1",
+		},
+		{
+			name:        "condition status False with ResetTimeout and matching resetID - returns error",
+			pod:         buildPod(corev1.ConditionFalse, PodConditionResetReasonTimeout, `{"resetID":"7","startTime":"t1","finishTime":"t2","error":"timed out after 60s"}`, "7"),
+			expectError: "timed out after 60s",
+		},
+		{
+			name: "stale resetID mismatch - not complete (waiting for current reset)",
+			pod:  buildPod(corev1.ConditionTrue, PodConditionResetReasonSucceeded, `{"resetID":"6","startTime":"t1","finishTime":"t2","error":""}`, "7"),
+		},
+		{
+			name: "condition with unparseable message - not complete",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "sbx-acs-1",
+					Namespace: "default",
+					Annotations: map[string]string{
+						utils.PodAnnotationAcsResetRequest: `{"resetID":"7","requestTime":"2026-01-01T00:00:00Z"}`,
+					},
+				},
+				Status: corev1.PodStatus{
+					Conditions: []corev1.PodCondition{
+						{
+							Type:    PodConditionResetComplete,
+							Status:  corev1.ConditionFalse,
+							Reason:  PodConditionResetReasonFailed,
+							Message: "plain text, not JSON",
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "no reset-request annotation - not complete",
+			pod: &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-1", Namespace: "default"},
+				Status: corev1.PodStatus{
+					Conditions: []corev1.PodCondition{
+						{
+							Type:    PodConditionResetComplete,
+							Status:  corev1.ConditionTrue,
+							Reason:  PodConditionResetReasonSucceeded,
+							Message: `{"resetID":"7","startTime":"t1","finishTime":"t2","error":""}`,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "condition status True but unknown reason with matching resetID - not complete (default branch)",
+			pod:  buildPod(corev1.ConditionTrue, "UnknownReason", `{"resetID":"7","startTime":"t1","finishTime":"t2","error":""}`, "7"),
+		},
+		{
+			name: "condition status False with unrecognized reason and matching resetID - not complete (default branch)",
+			pod:  buildPod(corev1.ConditionFalse, "InProgress", `{"resetID":"7","startTime":"t1","finishTime":"t2","error":""}`, "7"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sandbox := &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-1", Namespace: "default"},
+			}
+			reuser := NewAcsPodResetReuser(newFakeClient())
+
+			complete, err := reuser.IsReuseComplete(context.TODO(), sandbox, tt.pod)
+
+			if tt.expectError != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.expectError)
+				assert.False(t, complete)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.expectComplete, complete)
+		})
+	}
+}
+
+func TestNewAcsControl_DefaultReuser(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = agentsv1alpha1.AddToScheme(scheme)
+
+	t.Run("nil Reuser defaults to AcsPodResetReuser", func(t *testing.T) {
+		cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+		control := NewAcsControl(SandboxControlArgs{
+			Client:      cli,
+			Recorder:    record.NewFakeRecorder(10),
+			RateLimiter: NewRateLimiter(),
+			// ReuseConfig.Reuser is intentionally left nil
+		})
+
+		acsCtrl := control.(*acsControl)
+		_, ok := acsCtrl.reuseControl.config.Reuser.(*AcsPodResetReuser)
+		assert.True(t, ok, "default reuser should be AcsPodResetReuser")
+	})
+
+	t.Run("explicit Reuser is preserved", func(t *testing.T) {
+		cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+		explicitReuser := &noopSandboxReuser{}
+		control := NewAcsControl(SandboxControlArgs{
+			Client:      cli,
+			Recorder:    record.NewFakeRecorder(10),
+			RateLimiter: NewRateLimiter(),
+			ReuseConfig: SandboxReuseConfig{
+				Reuser: explicitReuser,
+			},
+		})
+
+		acsCtrl := control.(*acsControl)
+		assert.Equal(t, explicitReuser, acsCtrl.reuseControl.config.Reuser)
+	})
+}
+
+// TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement verifies that across
+// multiple reuse cycles the resetID strictly increments (ReuseCount+1) and
+// that a stale ResetComplete condition from a previous cycle does NOT cause
+// a false-positive completion for the current cycle.
+func TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement(t *testing.T) {
+	tests := []struct {
+		name string
+		// reuseCycles describes each reuse cycle in sequence:
+		//   - reuseCount: the sandbox.Status.ReuseCount at the start of this cycle
+		//   - pod: the pod state (including any stale condition from the previous cycle)
+		//   - expectResetID: the resetID that should be written by Reuse()
+		//   - isReuseCompleteBeforeReuse: result of IsReuseComplete() BEFORE calling Reuse()
+		//   - isReuseCompleteAfterReuse: result of IsReuseComplete() AFTER calling Reuse() but
+		//     before the new condition is reported
+		//   - isReuseCompleteWithNewCondition: result of IsReuseComplete() after the pod's
+		//     ResetComplete condition is updated with the matching resetID
+		reuseCycles []struct {
+			reuseCount                  int32
+			pod                         *corev1.Pod
+			expectResetID               string
+			isReuseCompleteBeforeReuse  bool
+			isReuseCompleteAfterReuse   bool
+			isReuseCompleteWithNewCond  bool
+			isReuseCompleteWithError    string
+		}
+	}{
+		{
+			name: "three consecutive reuse cycles with strictly incrementing resetIDs",
+			reuseCycles: []struct {
+				reuseCount                  int32
+				pod                         *corev1.Pod
+				expectResetID               string
+				isReuseCompleteBeforeReuse  bool
+				isReuseCompleteAfterReuse   bool
+				isReuseCompleteWithNewCond  bool
+				isReuseCompleteWithError    string
+			}{
+				// Cycle 1: ReuseCount=0 → resetID="1", no prior condition
+				{
+					reuseCount:                 0,
+					pod:                        &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "sbx-multi", Namespace: "default"}},
+					expectResetID:              "1",
+					isReuseCompleteBeforeReuse:  false, // no condition at all
+					isReuseCompleteAfterReuse:   false, // condition still not present
+					isReuseCompleteWithNewCond:  true,  // after condition with resetID="1" is reported
+					isReuseCompleteWithError:    "",
+				},
+				// Cycle 2: ReuseCount=1 → resetID="2", stale condition from cycle 1 (resetID="1")
+				{
+					reuseCount: 1,
+					pod: &corev1.Pod{
+						ObjectMeta: metav1.ObjectMeta{Name: "sbx-multi", Namespace: "default"},
+						Status: corev1.PodStatus{
+							Conditions: []corev1.PodCondition{
+								{
+									Type:    PodConditionResetComplete,
+									Status:  corev1.ConditionTrue,
+									Reason:  PodConditionResetReasonSucceeded,
+									Message: `{"resetID":"1","startTime":"t1","finishTime":"t2"}`,
+								},
+							},
+						},
+					},
+					expectResetID:              "2",
+					isReuseCompleteBeforeReuse:  false, // stale condition resetID="1" != request resetID would-be "2"
+					isReuseCompleteAfterReuse:   false, // condition still has resetID="1", annotation now has "2"
+					isReuseCompleteWithNewCond:  true,  // after condition updated with resetID="2"
+					isReuseCompleteWithError:    "",
+				},
+				// Cycle 3: ReuseCount=2 → resetID="3", stale condition from cycle 2 (resetID="2")
+				{
+					reuseCount: 2,
+					pod: &corev1.Pod{
+						ObjectMeta: metav1.ObjectMeta{Name: "sbx-multi", Namespace: "default"},
+						Status: corev1.PodStatus{
+							Conditions: []corev1.PodCondition{
+								{
+									Type:    PodConditionResetComplete,
+									Status:  corev1.ConditionTrue,
+									Reason:  PodConditionResetReasonSucceeded,
+									Message: `{"resetID":"2","startTime":"t1","finishTime":"t2"}`,
+								},
+							},
+						},
+					},
+					expectResetID:              "3",
+					isReuseCompleteBeforeReuse:  false, // stale condition resetID="2" != would-be request "3"
+					isReuseCompleteAfterReuse:   false, // annotation has "3", condition still has "2"
+					isReuseCompleteWithNewCond:  true,  // after condition updated with resetID="3"
+					isReuseCompleteWithError:    "",
+				},
+			},
+		},
+		{
+			name: "reuse cycle where previous reset failed then retried with incremented resetID",
+			reuseCycles: []struct {
+				reuseCount                  int32
+				pod                         *corev1.Pod
+				expectResetID               string
+				isReuseCompleteBeforeReuse  bool
+				isReuseCompleteAfterReuse   bool
+				isReuseCompleteWithNewCond  bool
+				isReuseCompleteWithError    string
+			}{
+				// Cycle 1: ReuseCount=0 → resetID="1", reset fails
+				{
+					reuseCount:                 0,
+					pod:                        &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "sbx-fail-retry", Namespace: "default"}},
+					expectResetID:              "1",
+					isReuseCompleteBeforeReuse:  false,
+					isReuseCompleteAfterReuse:   false,
+					isReuseCompleteWithNewCond:  false, // this cycle reports failure
+					isReuseCompleteWithError:    "cleanup failed",
+				},
+				// Cycle 2: ReuseCount=1 → resetID="2", stale failed condition from cycle 1
+				{
+					reuseCount: 1,
+					pod: &corev1.Pod{
+						ObjectMeta: metav1.ObjectMeta{Name: "sbx-fail-retry", Namespace: "default"},
+						Status: corev1.PodStatus{
+							Conditions: []corev1.PodCondition{
+								{
+									Type:    PodConditionResetComplete,
+									Status:  corev1.ConditionFalse,
+									Reason:  PodConditionResetReasonFailed,
+									Message: `{"resetID":"1","startTime":"t1","finishTime":"t2","error":"cleanup failed"}`,
+								},
+							},
+						},
+					},
+					expectResetID:              "2",
+					isReuseCompleteBeforeReuse:  false, // stale failed condition, resetID mismatch
+					isReuseCompleteAfterReuse:   false, // annotation now has "2", condition still has "1"
+					isReuseCompleteWithNewCond:  true,  // after condition updated with success resetID="2"
+					isReuseCompleteWithError:    "",
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for i, cycle := range tt.reuseCycles {
+				t.Run(fmt.Sprintf("cycle_%d", i+1), func(t *testing.T) {
+					// Build a fresh fake client with the cycle's pod state
+					cli := newFakeClient(cycle.pod)
+					reuser := NewAcsPodResetReuser(cli)
+
+					sandbox := &agentsv1alpha1.Sandbox{
+						ObjectMeta: metav1.ObjectMeta{Name: cycle.pod.Name, Namespace: cycle.pod.Namespace},
+						Status:     agentsv1alpha1.SandboxStatus{ReuseCount: cycle.reuseCount},
+					}
+
+					// Step 1: Check IsReuseComplete BEFORE calling Reuse (stale condition check)
+					complete, err := reuser.IsReuseComplete(context.TODO(), sandbox, cycle.pod)
+					require.NoError(t, err, "IsReuseComplete before Reuse should not error")
+					assert.Equal(t, cycle.isReuseCompleteBeforeReuse, complete,
+						"IsReuseComplete before Reuse (cycle %d)", i+1)
+
+					// Step 2: Call Reuse and verify the annotation is written with the correct resetID
+					err = reuser.Reuse(context.TODO(), sandbox, cycle.pod)
+					require.NoError(t, err, "Reuse should succeed (cycle %d)", i+1)
+
+					// Read the updated pod from the fake client
+					updatedPod := &corev1.Pod{}
+					err = cli.Get(context.TODO(), client.ObjectKey{Name: cycle.pod.Name, Namespace: cycle.pod.Namespace}, updatedPod)
+					require.NoError(t, err)
+
+					raw := updatedPod.Annotations[utils.PodAnnotationAcsResetRequest]
+					require.NotEmpty(t, raw, "reset-request annotation should be set (cycle %d)", i+1)
+
+					var req ResetRequest
+					require.NoError(t, json.Unmarshal([]byte(raw), &req))
+					assert.Equal(t, cycle.expectResetID, req.ResetID,
+						"resetID should be ReuseCount+1 (cycle %d)", i+1)
+
+					// Step 3: Check IsReuseComplete AFTER calling Reuse but before new condition is reported
+					// The annotation now has the new resetID, but the condition still has the old one.
+					complete, err = reuser.IsReuseComplete(context.TODO(), sandbox, updatedPod)
+					require.NoError(t, err, "IsReuseComplete after Reuse should not error")
+					assert.Equal(t, cycle.isReuseCompleteAfterReuse, complete,
+						"IsReuseComplete after Reuse (cycle %d)", i+1)
+
+					// Step 4: Simulate the ACS runtime reporting the result by updating the
+					// pod's ResetComplete condition with the matching resetID.
+					if cycle.isReuseCompleteWithError != "" {
+						// Simulate a failure condition
+						updatedPod.Status.Conditions = []corev1.PodCondition{
+							{
+								Type:    PodConditionResetComplete,
+								Status:  corev1.ConditionFalse,
+								Reason:  PodConditionResetReasonFailed,
+								Message: fmt.Sprintf(`{"resetID":"%s","startTime":"t1","finishTime":"t2","error":"%s"}`, cycle.expectResetID, cycle.isReuseCompleteWithError),
+							},
+						}
+						complete, err = reuser.IsReuseComplete(context.TODO(), sandbox, updatedPod)
+						require.Error(t, err, "IsReuseComplete with failure condition should error")
+						assert.Contains(t, err.Error(), cycle.isReuseCompleteWithError)
+						assert.False(t, complete)
+					} else {
+						// Simulate a success condition
+						updatedPod.Status.Conditions = []corev1.PodCondition{
+							{
+								Type:    PodConditionResetComplete,
+								Status:  corev1.ConditionTrue,
+								Reason:  PodConditionResetReasonSucceeded,
+								Message: fmt.Sprintf(`{"resetID":"%s","startTime":"t1","finishTime":"t2"}`, cycle.expectResetID),
+							},
+						}
+						complete, err = reuser.IsReuseComplete(context.TODO(), sandbox, updatedPod)
+						require.NoError(t, err, "IsReuseComplete with matching condition should not error")
+						assert.Equal(t, cycle.isReuseCompleteWithNewCond, complete,
+							"IsReuseComplete with new condition (cycle %d)", i+1)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestAcsPodResetReuser_Reuse_Idempotent verifies that calling Reuse twice
+// with the same ReuseCount does NOT patch the pod a second time (the existing
+// annotation already carries the same resetID).
+func TestAcsPodResetReuser_Reuse_Idempotent(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "sbx-idempotent", Namespace: "default"},
+	}
+	sandbox := &agentsv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "sbx-idempotent", Namespace: "default"},
+		Status:     agentsv1alpha1.SandboxStatus{ReuseCount: 3},
+	}
+
+	cli := newFakeClient(pod)
+	reuser := NewAcsPodResetReuser(cli)
+
+	// First call should patch the annotation
+	err := reuser.Reuse(context.TODO(), sandbox, pod)
+	require.NoError(t, err)
+
+	updatedPod := &corev1.Pod{}
+	require.NoError(t, cli.Get(context.TODO(), client.ObjectKey{Name: pod.Name, Namespace: pod.Namespace}, updatedPod))
+	raw1 := updatedPod.Annotations[utils.PodAnnotationAcsResetRequest]
+	require.NotEmpty(t, raw1)
+
+	var req1 ResetRequest
+	require.NoError(t, json.Unmarshal([]byte(raw1), &req1))
+	assert.Equal(t, "4", req1.ResetID)
+
+	// Second call with the same ReuseCount should be a no-op (idempotent)
+	// The pod object passed to Reuse already has the annotation from the first call
+	// (because we pass updatedPod, which was read from the fake client).
+	err = reuser.Reuse(context.TODO(), sandbox, updatedPod)
+	require.NoError(t, err)
+
+	// Verify the annotation is unchanged
+	updatedPod2 := &corev1.Pod{}
+	require.NoError(t, cli.Get(context.TODO(), client.ObjectKey{Name: pod.Name, Namespace: pod.Namespace}, updatedPod2))
+	raw2 := updatedPod2.Annotations[utils.PodAnnotationAcsResetRequest]
+	assert.Equal(t, raw1, raw2, "annotation should be unchanged after idempotent Reuse call")
 }
