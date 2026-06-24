@@ -19,6 +19,10 @@ import (
 	// SecurityIdentityProvider feature gate, so a community deployment never
 	// pays the cost of this extension.
 	_ "github.com/openkruise/agents/pkg/controller/securitytokenrefresh/inner"
+	// Blank import wires enterprise-only CSI mount enrichers (NodePublishVolumeEnricher,
+	// BuildStorageAuthAnnotation) that inject RRSA credential provider names into
+	// VolumeAttributes and build the storage-auth annotation with OSS bucket metadata.
+	_ "github.com/openkruise/agents/pkg/utils/csiutils/inner"
 )
 
 var (

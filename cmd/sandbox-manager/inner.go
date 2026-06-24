@@ -22,4 +22,11 @@ package main
 // these registrations; importing it here is the documented way to opt the
 // sandbox-manager binary into them without modifying community baseline files in
 // pkg/identity.
-import _ "github.com/openkruise/agents/pkg/identity/inner"
+import (
+	// Blank import wires enterprise-only identity provider into the identity registry.
+	_ "github.com/openkruise/agents/pkg/identity/inner"
+	// Blank import wires enterprise-only CSI mount enrichers (NodePublishVolumeEnricher,
+	// BuildStorageAuthAnnotation) that inject RRSA credential provider names into
+	// VolumeAttributes and build the storage-auth annotation with OSS bucket metadata.
+	_ "github.com/openkruise/agents/pkg/utils/csiutils/inner"
+)
