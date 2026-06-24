@@ -26,10 +26,7 @@ import (
 	"github.com/openkruise/agents/pkg/utils"
 )
 
-// getControl routes to the appropriate CommitControl implementation.
-// Routing rules specific to internal environments (e.g. ACS) should be added here.
 func (r *CommitReconciler) getControl(commit *agentsv1alpha1.Commit, pod *corev1.Pod) (core.CommitControl, error) {
-	// 1. Explicit annotation mode takes highest priority
 	if mode, ok := commit.Annotations[utils.CommitAnnotationModeKey]; ok && mode != "" {
 		control, ok := r.controls[mode]
 		if !ok {
@@ -37,15 +34,30 @@ func (r *CommitReconciler) getControl(commit *agentsv1alpha1.Commit, pod *corev1
 		}
 		return control, nil
 	}
-	// 2. ACS user cluster: route to acs control if pod has ACS instance annotation
-	if pod != nil && !utils.IsACSSuperPod(pod) {
-		if value, ok := pod.Annotations[utils.PodAnnotationAcsInstanceId]; ok && value != "" {
-			if control, ok := r.controls[core.AcsControlName]; ok {
-				return control, nil
-			}
+	if pod == nil {
+		control, ok := r.controls[core.CommonControlName]
+		if !ok {
+			return nil, fmt.Errorf("commit mode(%s) control not found", core.CommonControlName)
 		}
+		return control, nil
 	}
-	// 3. Default fallback to common control
+	// inner code for acs super cluster
+	if utils.IsACSSuperPod(pod) {
+		control, ok := r.controls[core.CommonControlName]
+		if !ok {
+			return nil, fmt.Errorf("commit mode(%s) control not found", core.CommonControlName)
+		}
+		return control, nil
+	}
+	// acs user cluster
+	if value, ok := pod.Annotations[utils.PodAnnotationAcsInstanceId]; ok && value != "" {
+		control, ok := r.controls[core.AcsControlName]
+		if !ok {
+			return nil, fmt.Errorf("commit mode(%s) control not found", core.AcsControlName)
+		}
+		return control, nil
+	}
+	// ack  user cluster
 	control, ok := r.controls[core.CommonControlName]
 	if !ok {
 		return nil, fmt.Errorf("commit mode(%s) control not found", core.CommonControlName)
