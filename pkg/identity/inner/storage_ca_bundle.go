@@ -36,7 +36,7 @@ import (
 //     "gateway-cert-volume", so both can coexist on the same Pod without
 //     conflicting.
 //   - MountPath reuses innerCAMountDir (/etc/ssl/certs/agent-identity) for
-//     consistency, but since ContainerSelector targets a different container,
+//     consistency, but since InitContainerSelector targets a different container,
 //     there is no overlap with the gateway CA mount on the main container.
 //
 // EnvVars are injected so the sidecar's TLS stack can automatically discover
@@ -64,7 +64,8 @@ func init() {
 		MountPath:         innerCAMountDir,
 		SubPath:           "", // mount the whole Secret as a directory
 		ReadOnly:          true,
-		ContainerSelector: identity.ByContainerName(sidecarutils.ContainerNameCSIAgentSidecar),
+		ContainerSelector:     func(_ *corev1.Container, _ int) bool { return false }, // csi-agent-sidecar is an InitContainer, not a regular Container
+		InitContainerSelector: identity.ByContainerName(sidecarutils.ContainerNameCSIAgentSidecar),
 		EnvVars: []corev1.EnvVar{
 			{Name: "SSL_CERT_FILE", Value: storageCAFilePath},
 			{Name: "NODE_EXTRA_CA_CERTS", Value: storageCAFilePath},
