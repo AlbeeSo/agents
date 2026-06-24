@@ -1,5 +1,5 @@
 /*
-Copyright 2025.
+Copyright 2026.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -19,42 +19,41 @@ package commit
 import (
 	"context"
 
-	jobutil "github.com/openkruise/agents/pkg/job"
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	jobutil "github.com/openkruise/agents/pkg/controller/commit/job"
 )
 
 var _ handler.TypedEventHandler[client.Object, reconcile.Request] = &enqueueRequestForJob{}
 
-type enqueueRequestForJob struct {
-	client.Reader
-}
+// enqueueRequestForJob enqueues a Commit reconcile request only when the underlying
+// commit Job reaches a terminal state (Complete or Failed). Intermediate Job/Pod
+// status changes are filtered out to avoid unnecessary reconciles.
+type enqueueRequestForJob struct{}
 
-func (p *enqueueRequestForJob) addEvent(q workqueue.TypedRateLimitingInterface[reconcile.Request], obj runtime.Object) {
+func (h *enqueueRequestForJob) addEvent(q workqueue.TypedRateLimitingInterface[reconcile.Request], obj runtime.Object) {
 	job, ok := obj.(*batchv1.Job)
 	if !ok {
-		klog.Errorf("convert object to Job failed, object: %#v", obj)
 		return
 	}
-	klog.InfoS("add commit job event", "job", klog.KObj(job))
 
-	commitName, ok := job.Labels[jobutil.LabelCommitName]
+	commitName, ok := commitOwnerName(job)
 	if !ok {
 		return
 	}
 
-	complete, success := jobutil.IsJobCompleted(job)
+	complete, _ := jobutil.IsJobCompleted(job)
 	if !complete {
 		return
 	}
-	klog.InfoS("job complete add commit job event", "commitName", commitName, "success", success, "job", klog.KObj(job))
 	q.Add(reconcile.Request{
 		NamespacedName: types.NamespacedName{
 			Namespace: job.Namespace,
@@ -62,16 +61,42 @@ func (p *enqueueRequestForJob) addEvent(q workqueue.TypedRateLimitingInterface[r
 		},
 	})
 }
-func (e *enqueueRequestForJob) Create(_ context.Context, evt event.TypedCreateEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	e.addEvent(q, evt.Object)
+
+func (h *enqueueRequestForJob) Create(_ context.Context, evt event.TypedCreateEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	h.addEvent(q, evt.Object)
 }
 
-func (p *enqueueRequestForJob) Delete(_ context.Context, evt event.TypedDeleteEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+func (h *enqueueRequestForJob) Delete(_ context.Context, evt event.TypedDeleteEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	job, ok := evt.Object.(*batchv1.Job)
+	if !ok {
+		return
+	}
+	commitName, ok := commitOwnerName(job)
+	if !ok {
+		return
+	}
+	q.Add(reconcile.Request{
+		NamespacedName: types.NamespacedName{
+			Namespace: job.Namespace,
+			Name:      commitName,
+		},
+	})
 }
 
-func (p *enqueueRequestForJob) Generic(_ context.Context, evt event.TypedGenericEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+func (h *enqueueRequestForJob) Generic(_ context.Context, evt event.TypedGenericEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 }
 
-func (p *enqueueRequestForJob) Update(_ context.Context, evt event.TypedUpdateEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	p.addEvent(q, evt.ObjectNew)
+func (h *enqueueRequestForJob) Update(_ context.Context, evt event.TypedUpdateEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	h.addEvent(q, evt.ObjectNew)
+}
+
+// commitOwnerName extracts the Commit name from the Job's controller OwnerReference.
+func commitOwnerName(job *batchv1.Job) (string, bool) {
+	for _, ref := range job.OwnerReferences {
+		if ref.Kind == "Commit" && ref.APIVersion == agentsv1alpha1.SchemeGroupVersion.String() &&
+			ref.Controller != nil && *ref.Controller {
+			return ref.Name, true
+		}
+	}
+	return "", false
 }
