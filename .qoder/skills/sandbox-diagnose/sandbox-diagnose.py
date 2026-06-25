@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import unicodedata
@@ -19,7 +20,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
-ALI_BIN = os.path.expanduser("~/workspace/go/bin/ali")
+ALI_BIN = os.environ.get("ALI_BIN", shutil.which("ali") or os.path.expanduser("~/go/bin/ali"))
 PAGE_SIZE = 100
 
 # ── Cluster info cache ──────────────────────────────────────────────────
@@ -64,12 +65,21 @@ def is_acs_cluster(cluster_id):
 
 
 def get_sls_project(cluster_id):
-    """Return the SLS project name for the cluster's region."""
+    """Return the SLS project name for the cluster's region.
+
+    For ACS clusters, both audit and controller logs are in acs-meta-k8s-log-<region>.
+    For ACK clusters, use ali cs <id> sls/audit commands directly.
+    """
     info = get_cluster_info(cluster_id)
     region = info.get("region", "cn-hangzhou")
-    if info["type"] == "ACS":
-        return f"meta-k8s-log-{region}"
     return f"acs-meta-k8s-log-{region}"
+
+
+def get_ctrl_logstore(cluster_id):
+    """Return the controller logstore name for the cluster type."""
+    if is_acs_cluster(cluster_id):
+        return "meta-container-stdout"
+    return "agent-sandbox-controller"
 
 # ── Event types ──────────────────────────────────────────────────────────
 
@@ -253,15 +263,18 @@ def fmt_table(headers, rows, alignments=None):
 def run_audit_query(cluster_id, duration, query):
     """Run audit query and return raw output as a single string.
 
-    For ACS clusters, queries meta-k8s-log SLS project directly
-    since ali cs audit uses the wrong project for ACS.
+    Audit logs are stored in the cluster's own SLS project.
+    For ACS clusters: acs-meta-k8s-log-cn-<region>
+    For ACK clusters: use ali cs <id> audit command.
     """
     all_output = []
     page = 0
     while True:
         page += 1
         if is_acs_cluster(cluster_id):
-            project = get_sls_project(cluster_id)
+            info = get_cluster_info(cluster_id)
+            region = info.get("region", "cn-hangzhou")
+            project = f"acs-meta-k8s-log-{region}"
             full_query = f"__topic__: {cluster_id} and {query}"
             cmd = [
                 ALI_BIN, "sls", project, "audit-k8s-log",
@@ -360,9 +373,10 @@ def _refresh_sls_auth(cluster_id):
     meta_id = info.get("meta_cluster_id")
     if not meta_id:
         return False
+    logstore = get_ctrl_logstore(cluster_id)
     try:
         result = subprocess.run(
-            [ALI_BIN, "cs", meta_id, "sls", "agent-sandbox-controller",
+            [ALI_BIN, "cs", meta_id, "sls", logstore,
              "--page-size", "1", "--since", "1h", "*"],
             capture_output=True, text=True, timeout=30,
         )
@@ -374,8 +388,7 @@ def _refresh_sls_auth(cluster_id):
 def run_sls_query(cluster_id, duration, query):
     """Run controller SLS query with pagination.
 
-    For ACS clusters, queries meta-k8s-log SLS project directly
-    since ali cs sls uses the wrong project for ACS.
+    For ACS clusters, queries acs-meta-k8s-log SLS project with meta-container-stdout logstore.
     Auto-refreshes auth via meta cluster on first auth failure.
 
     Returns list of (sls_time, content) tuples where sls_time is the
@@ -390,9 +403,10 @@ def run_sls_query(cluster_id, duration, query):
         page += 1
         if is_acs_cluster(cluster_id):
             project = get_sls_project(cluster_id)
+            logstore = get_ctrl_logstore(cluster_id)
             full_query = f"_namespace_: {cluster_id} and {query}"
             cmd = [
-                ALI_BIN, "sls", project, "agent-sandbox-controller",
+                ALI_BIN, "sls", project, logstore,
                 "--page-size", str(PAGE_SIZE),
                 "--page", str(page),
                 "--since", duration,
