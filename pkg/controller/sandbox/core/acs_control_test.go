@@ -3867,6 +3867,97 @@ func TestGenerateAcsPodFromSandbox_CutoffTimeCondition(t *testing.T) {
 	}
 }
 
+func TestGenerateAcsPodFromSandbox_RemoveImageCacheAnnotation(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = agentsv1alpha1.AddToScheme(scheme)
+
+	tests := []struct {
+		name               string
+		ownerReferences    []metav1.OwnerReference
+		podAnnotations     map[string]string
+		expectAbsent       []string
+		expectPresent      []string
+	}{
+		{
+			name:            "sandbox not owned by SandboxSet (pool exhaustion) removes update-with-image-cache annotation",
+			ownerReferences: nil,
+			podAnnotations: map[string]string{
+				utils.PodAnnotationUpdateWithImageCache: "true",
+				"other-annotation":                      "keep-me",
+			},
+			expectAbsent:  []string{utils.PodAnnotationUpdateWithImageCache},
+			expectPresent: []string{"other-annotation"},
+		},
+		{
+			name: "sandbox owned by SandboxSet keeps update-with-image-cache annotation",
+			ownerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(
+					&agentsv1alpha1.SandboxSet{ObjectMeta: metav1.ObjectMeta{Name: "test-sbs", UID: "sbs-uid"}},
+					agentsv1alpha1.SandboxSetControllerKind,
+				),
+			},
+			podAnnotations: map[string]string{
+				utils.PodAnnotationUpdateWithImageCache: "true",
+				"other-annotation":                      "keep-me",
+			},
+			expectPresent: []string{utils.PodAnnotationUpdateWithImageCache, "other-annotation"},
+		},
+		{
+			name:            "sandbox not owned by SandboxSet without update-with-image-cache annotation is a no-op",
+			ownerReferences: nil,
+			podAnnotations:  map[string]string{"other-annotation": "keep-me"},
+			expectAbsent:    []string{utils.PodAnnotationUpdateWithImageCache},
+			expectPresent:   []string{"other-annotation"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+			ctx := context.Background()
+
+			box := &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "test-sandbox",
+					Namespace:         "default",
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Time{Time: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)},
+					OwnerReferences:   tt.ownerReferences,
+				},
+				Spec: agentsv1alpha1.SandboxSpec{
+					EmbeddedSandboxTemplate: agentsv1alpha1.EmbeddedSandboxTemplate{
+						Template: &corev1.PodTemplateSpec{
+							ObjectMeta: metav1.ObjectMeta{
+								Annotations: tt.podAnnotations,
+							},
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{Name: "nginx", Image: "nginx:latest"},
+								},
+							},
+						},
+					},
+				},
+			}
+
+			pod, err := GenerateAcsPodFromSandbox(ctx, PodGenerateArgs{
+				Client:    cli,
+				Box:       box,
+				NewStatus: &agentsv1alpha1.SandboxStatus{UpdateRevision: "rev-1"},
+			})
+			require.NoError(t, err)
+
+			for _, key := range tt.expectPresent {
+				assert.Contains(t, pod.Annotations, key, "annotation %s should be present", key)
+			}
+			for _, key := range tt.expectAbsent {
+				assert.NotContains(t, pod.Annotations, key, "annotation %s should be absent", key)
+			}
+		})
+	}
+}
+
 func TestAcsGeneratePatchBodyFunc(t *testing.T) {
 	tests := []struct {
 		name     string

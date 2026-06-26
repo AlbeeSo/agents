@@ -606,6 +606,14 @@ func GenerateAcsPodFromSandbox(ctx context.Context, args PodGenerateArgs) (*core
 	if err != nil {
 		return nil, err
 	}
+	// When the sandbox is NOT owned by a SandboxSet, it was created directly after
+	// pool exhaustion (claim bypass). In this case, remove the update-with-image-cache
+	// annotation inherited from the SandboxSet template, because image cache must be
+	// disabled on the initial pod creation and re-enabled later during in-place updates
+	// (see AcsGeneratePatchBodyFunc).
+	if !isOwnedBySandboxSet(box) {
+		delete(pod.Annotations, utils.PodAnnotationUpdateWithImageCache)
+	}
 	// 开启 ACS 休眠/唤醒能力
 	// 允许用户显示配置 false，进而关闭 休眠/唤醒 能力
 	if _, ok := pod.Annotations[utils.PodAnnotationEnablePaused]; !ok {
@@ -641,6 +649,16 @@ func GenerateAcsPodFromSandbox(ctx context.Context, args PodGenerateArgs) (*core
 		return nil, injectErr
 	}
 	return pod, nil
+}
+
+// isOwnedBySandboxSet returns true if the sandbox has an OwnerReference pointing to a SandboxSet.
+func isOwnedBySandboxSet(box *agentsv1alpha1.Sandbox) bool {
+	for _, ref := range box.OwnerReferences {
+		if ref.Kind == agentsv1alpha1.SandboxSetControllerKind.Kind {
+			return true
+		}
+	}
+	return false
 }
 
 // injectSyncEnvsWrapper checks the sync-envs-enabled annotation and, if the

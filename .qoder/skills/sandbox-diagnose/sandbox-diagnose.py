@@ -454,7 +454,7 @@ def run_sls_query(cluster_id, duration, query):
                     f"  Continuing with audit-only data.\n",
                     file=sys.stderr,
                 )
-            return all_lines
+            return all_lines, _sls_image_name
 
         page_lines = []
         current_time = None

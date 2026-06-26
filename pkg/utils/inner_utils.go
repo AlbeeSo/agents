@@ -63,6 +63,11 @@ const (
 	PodAnnotationEnableAcsImageCacheNew = "image.alibabacloud.com/enable-image-cache"
 	PodAnnotationEnableAcsImageCacheOld = "registry.alibabacloud.com/enable-image-cache"
 
+	// PodAnnotationUpdateWithImageCache is used to enable image cache during sandbox update.
+	// It is removed from the pod when the sandbox is created directly (not from SandboxSet pool),
+	// i.e., after pool exhaustion, because image cache must be disabled on initial pod creation.
+	PodAnnotationUpdateWithImageCache = "ops.alibabacloud.com/update-with-image-cache"
+
 	SandboxSetAnnotationDisableCreateSandbox = "agents.kruise.io/disable-create-sandbox"
 
 	PodAnnotationEnableAutoCreateSandbox = "alibabacloud.com/enable-auto-create-sandbox"
