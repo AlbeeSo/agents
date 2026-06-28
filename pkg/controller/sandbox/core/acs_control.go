@@ -87,6 +87,7 @@ func NewAcsControl(args SandboxControlArgs) SandboxControl {
 			client:          args.Client,
 			apiReader:       args.APIReader,
 			storageRegistry: storages.NewStorageProvider(),
+			recorder:        args.Recorder,
 		},
 		checkpointControl: args.CheckpointControl,
 	}
