@@ -33,7 +33,7 @@ const (
 
 	// PodAnnotationAcsResetRequest is the ACS-specific annotation key for requesting
 	// a sandbox reset. The value is a JSON-encoded ResetRequest payload.
-	PodAnnotationAcsResetRequest = "sandbox.alibabacloud.com/reset-request"
+	PodAnnotationAcsResetRequest = "alibabacloud.com/reset-request"
 
 	PodConditionReasonPauseReleased = "PauseReleased"
 	// PodResumedReasonResumeStageMismatch 表示 resume 唤醒浅休眠实例时，底层已经释放掉了，需要转为深休眠唤醒方式

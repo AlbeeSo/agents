@@ -4699,10 +4699,10 @@ func TestAcsPodResetReuser_Reuse(t *testing.T) {
 			require.NotEmpty(t, raw, "ACS reset-request annotation should be set")
 
 			// Verify the community annotation key is NOT used
-			communityRaw := updated.Annotations[annotationResetRequest]
+			communityRaw := updated.Annotations["agents.kruise.io/reset-request"]
 			assert.Empty(t, communityRaw, "community reset-request annotation should not be set")
 
-			var req ResetRequest
+			var req AcsResetRequest
 			require.NoError(t, json.Unmarshal([]byte(raw), &req))
 			expectedResetID := fmt.Sprintf("%d", tt.sandbox.Status.ReuseCount+1)
 			assert.Equal(t, expectedResetID, req.ResetID)
@@ -5079,7 +5079,7 @@ func TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement(t *testing.T) {
 					raw := updatedPod.Annotations[utils.PodAnnotationAcsResetRequest]
 					require.NotEmpty(t, raw, "reset-request annotation should be set (cycle %d)", i+1)
 
-					var req ResetRequest
+					var req AcsResetRequest
 					require.NoError(t, json.Unmarshal([]byte(raw), &req))
 					assert.Equal(t, cycle.expectResetID, req.ResetID,
 						"resetID should be ReuseCount+1 (cycle %d)", i+1)
@@ -5152,7 +5152,7 @@ func TestAcsPodResetReuser_Reuse_Idempotent(t *testing.T) {
 	raw1 := updatedPod.Annotations[utils.PodAnnotationAcsResetRequest]
 	require.NotEmpty(t, raw1)
 
-	var req1 ResetRequest
+	var req1 AcsResetRequest
 	require.NoError(t, json.Unmarshal([]byte(raw1), &req1))
 	assert.Equal(t, "4", req1.ResetID)
 

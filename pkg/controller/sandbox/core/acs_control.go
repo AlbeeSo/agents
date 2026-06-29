@@ -933,6 +933,21 @@ func (r *acsControl) performRecreateUpgrade(ctx context.Context, args EnsureFunc
 	return true, nil
 }
 
+// AcsResetRequest is the JSON payload written to the Pod's reset-request annotation.
+type AcsResetRequest struct {
+	ResetID     string `json:"resetID"`
+	RequestTime string `json:"requestTime"`
+	GracePeriod int    `json:"gracePeriod"`
+}
+
+// AcsResetResult is the JSON payload in the ResetComplete Pod condition message.
+type AcsResetResult struct {
+	ResetID    string `json:"resetID"`
+	StartTime  string `json:"startTime"`
+	FinishTime string `json:"finishTime"`
+	Error      string `json:"error,omitempty"`
+}
+
 // AcsPodResetReuser implements SandboxReuser for the ACS environment.
 // It uses the ACS-specific annotation key (sandbox.alibabacloud.com/reset-request)
 // to trigger a sandbox reset and polls the ResetComplete Pod condition for the
@@ -957,9 +972,10 @@ func NewAcsPodResetReuser(c client.Client) SandboxReuser {
 // payload with resetID (idempotency key) and requestTime. The ACS runtime
 // (vk / envd) observes this annotation and performs the actual cleanup.
 func (r *AcsPodResetReuser) Reuse(ctx context.Context, sandbox *agentsv1alpha1.Sandbox, pod *corev1.Pod) error {
-	request := ResetRequest{
+	request := AcsResetRequest{
 		ResetID:     fmt.Sprintf("%d", sandbox.Status.ReuseCount+1),
 		RequestTime: time.Now().UTC().Format(time.RFC3339),
+		GracePeriod: 1,
 	}
 	raw, err := json.Marshal(request)
 	if err != nil {
@@ -968,7 +984,7 @@ func (r *AcsPodResetReuser) Reuse(ctx context.Context, sandbox *agentsv1alpha1.S
 
 	// Skip patch if the annotation already carries a request with the same resetID.
 	if existing := pod.Annotations[utils.PodAnnotationAcsResetRequest]; existing != "" {
-		var existingReq ResetRequest
+		var existingReq AcsResetRequest
 		if err := json.Unmarshal([]byte(existing), &existingReq); err == nil && existingReq.ResetID == request.ResetID {
 			klog.InfoS("ACS reset request already present, skipping patch", "sandbox", klog.KObj(sandbox), "resetID", request.ResetID)
 			return nil
@@ -1004,7 +1020,7 @@ func (r *AcsPodResetReuser) IsReuseComplete(_ context.Context, _ *agentsv1alpha1
 	// Validate that the ResetComplete condition is for the CURRENT reset request.
 	// Without this check, a stale condition from a previous reset cycle would
 	// cause a false-positive completion, leading to premature reuse success.
-	var result ResetResult
+	var result AcsResetResult
 	if err := json.Unmarshal([]byte(cond.Message), &result); err != nil {
 		klog.InfoS("ACS reset waiting: cannot parse ResetComplete message", "pod", klog.KObj(pod), "message", cond.Message)
 		return false, nil
@@ -1014,7 +1030,7 @@ func (r *AcsPodResetReuser) IsReuseComplete(_ context.Context, _ *agentsv1alpha1
 		klog.InfoS("ACS reset waiting: reset-request annotation not found", "pod", klog.KObj(pod))
 		return false, nil
 	}
-	var request ResetRequest
+	var request AcsResetRequest
 	if err := json.Unmarshal([]byte(requestJSON), &request); err != nil {
 		klog.InfoS("ACS reset waiting: cannot parse reset-request annotation", "pod", klog.KObj(pod), "annotation", requestJSON)
 		return false, nil
