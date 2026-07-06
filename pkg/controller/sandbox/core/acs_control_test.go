@@ -4646,7 +4646,7 @@ func TestEnsureSandboxResumed_WaitingConditions(t *testing.T) {
 	}
 }
 
-func TestAcsPodResetReuser_Reuse(t *testing.T) {
+func TestAcsPodResetRecycler_Recycle(t *testing.T) {
 	tests := []struct {
 		name        string
 		sandbox     *agentsv1alpha1.Sandbox
@@ -4657,17 +4657,17 @@ func TestAcsPodResetReuser_Reuse(t *testing.T) {
 			name: "patches pod with ACS reset-request annotation",
 			sandbox: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-1", Namespace: "default"},
-				Status:     agentsv1alpha1.SandboxStatus{ReuseCount: 4},
+				Status:     agentsv1alpha1.SandboxStatus{RecycledCount: 4},
 			},
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-1", Namespace: "default"},
 			},
 		},
 		{
-			name: "patches pod with ACS annotation when ReuseCount is zero",
+			name: "patches pod with ACS annotation when RecycledCount is zero",
 			sandbox: &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-2", Namespace: "default"},
-				Status:     agentsv1alpha1.SandboxStatus{ReuseCount: 0},
+				Status:     agentsv1alpha1.SandboxStatus{RecycledCount: 0},
 			},
 			pod: &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-2", Namespace: "default"},
@@ -4678,9 +4678,9 @@ func TestAcsPodResetReuser_Reuse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			objs := []client.Object{tt.pod}
-			reuser := NewAcsPodResetReuser(newFakeClient(objs...))
+			recycler := NewAcsPodResetRecycler(newFakeClient(objs...))
 
-			err := reuser.Reuse(context.TODO(), tt.sandbox, tt.pod)
+			err := recycler.Recycle(context.TODO(), tt.sandbox, tt.pod)
 
 			if tt.expectError != "" {
 				require.Error(t, err)
@@ -4690,8 +4690,8 @@ func TestAcsPodResetReuser_Reuse(t *testing.T) {
 			require.NoError(t, err)
 
 			updated := &corev1.Pod{}
-			reuserImpl := reuser.(*AcsPodResetReuser)
-			err = reuserImpl.client.Get(context.TODO(), client.ObjectKeyFromObject(tt.sandbox), updated)
+			recyclerImpl := recycler.(*AcsPodResetRecycler)
+			err = recyclerImpl.client.Get(context.TODO(), client.ObjectKeyFromObject(tt.sandbox), updated)
 			require.NoError(t, err)
 
 			// Verify the ACS annotation key is used
@@ -4704,7 +4704,7 @@ func TestAcsPodResetReuser_Reuse(t *testing.T) {
 
 			var req AcsResetRequest
 			require.NoError(t, json.Unmarshal([]byte(raw), &req))
-			expectedResetID := fmt.Sprintf("%d", tt.sandbox.Status.ReuseCount+1)
+			expectedResetID := fmt.Sprintf("%d", tt.sandbox.Status.RecycledCount+1)
 			assert.Equal(t, expectedResetID, req.ResetID)
 			assert.NotEmpty(t, req.RequestTime)
 
@@ -4715,7 +4715,7 @@ func TestAcsPodResetReuser_Reuse(t *testing.T) {
 	}
 }
 
-func TestAcsPodResetReuser_Reuse_PatchError(t *testing.T) {
+func TestAcsPodResetRecycler_Recycle_PatchError(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = agentsv1alpha1.AddToScheme(scheme)
@@ -4733,19 +4733,19 @@ func TestAcsPodResetReuser_Reuse_PatchError(t *testing.T) {
 			},
 		}).Build()
 
-	reuser := NewAcsPodResetReuser(fakeClient)
+	recycler := NewAcsPodResetRecycler(fakeClient)
 	sandbox := &agentsv1alpha1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-1", Namespace: "default"},
 	}
 
-	err := reuser.Reuse(context.TODO(), sandbox, pod)
+	err := recycler.Recycle(context.TODO(), sandbox, pod)
 
 	require.Error(t, err)
 	assert.True(t, IsRetriable(err))
 	assert.Contains(t, err.Error(), "failed to patch pod with ACS reset request")
 }
 
-func TestAcsPodResetReuser_IsReuseComplete(t *testing.T) {
+func TestAcsPodResetRecycler_IsRecycleComplete(t *testing.T) {
 	// Helper to build a Pod with ResetComplete condition and matching reset-request annotation.
 	buildPod := func(condStatus corev1.ConditionStatus, condReason, condMessage, resetID string) *corev1.Pod {
 		pod := &corev1.Pod{
@@ -4856,9 +4856,9 @@ func TestAcsPodResetReuser_IsReuseComplete(t *testing.T) {
 			sandbox := &agentsv1alpha1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{Name: "sbx-acs-1", Namespace: "default"},
 			}
-			reuser := NewAcsPodResetReuser(newFakeClient())
+			recycler := NewAcsPodResetRecycler(newFakeClient())
 
-			complete, err := reuser.IsReuseComplete(context.TODO(), sandbox, tt.pod)
+			complete, err := recycler.IsRecycleComplete(context.TODO(), sandbox, tt.pod)
 
 			if tt.expectError != "" {
 				require.Error(t, err)
@@ -4872,92 +4872,92 @@ func TestAcsPodResetReuser_IsReuseComplete(t *testing.T) {
 	}
 }
 
-func TestNewAcsControl_DefaultReuser(t *testing.T) {
+func TestNewAcsControl_DefaultRecycler(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = agentsv1alpha1.AddToScheme(scheme)
 
-	t.Run("nil Reuser defaults to AcsPodResetReuser", func(t *testing.T) {
+	t.Run("nil Recycler defaults to AcsPodResetRecycler", func(t *testing.T) {
 		cli := fake.NewClientBuilder().WithScheme(scheme).Build()
 		control := NewAcsControl(SandboxControlArgs{
 			Client:      cli,
 			Recorder:    record.NewFakeRecorder(10),
 			RateLimiter: NewRateLimiter(),
-			// ReuseConfig.Reuser is intentionally left nil
+			// RecycleConfig.Recycler is intentionally left nil
 		})
 
 		acsCtrl := control.(*acsControl)
-		_, ok := acsCtrl.reuseControl.config.Reuser.(*AcsPodResetReuser)
-		assert.True(t, ok, "default reuser should be AcsPodResetReuser")
+		_, ok := acsCtrl.recycleControl.config.Recycler.(*AcsPodResetRecycler)
+		assert.True(t, ok, "default recycler should be AcsPodResetRecycler")
 	})
 
-	t.Run("explicit Reuser is preserved", func(t *testing.T) {
+	t.Run("explicit Recycler is preserved", func(t *testing.T) {
 		cli := fake.NewClientBuilder().WithScheme(scheme).Build()
-		explicitReuser := &noopSandboxReuser{}
+		explicitRecycler := &noopSandboxRecycler{}
 		control := NewAcsControl(SandboxControlArgs{
 			Client:      cli,
 			Recorder:    record.NewFakeRecorder(10),
 			RateLimiter: NewRateLimiter(),
-			ReuseConfig: SandboxReuseConfig{
-				Reuser: explicitReuser,
+			RecycleConfig: SandboxRecycleConfig{
+				Recycler: explicitRecycler,
 			},
 		})
 
 		acsCtrl := control.(*acsControl)
-		assert.Equal(t, explicitReuser, acsCtrl.reuseControl.config.Reuser)
+		assert.Equal(t, explicitRecycler, acsCtrl.recycleControl.config.Recycler)
 	})
 }
 
-// TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement verifies that across
-// multiple reuse cycles the resetID strictly increments (ReuseCount+1) and
+// TestAcsPodResetRecycler_MultipleRecycle_ResetIDIncrement verifies that across
+// multiple recycle cycles the resetID strictly increments (RecycledCount+1) and
 // that a stale ResetComplete condition from a previous cycle does NOT cause
 // a false-positive completion for the current cycle.
-func TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement(t *testing.T) {
+func TestAcsPodResetRecycler_MultipleRecycle_ResetIDIncrement(t *testing.T) {
 	tests := []struct {
 		name string
-		// reuseCycles describes each reuse cycle in sequence:
-		//   - reuseCount: the sandbox.Status.ReuseCount at the start of this cycle
+		// recycleCycles describes each recycle cycle in sequence:
+		//   - recycledCount: the sandbox.Status.RecycledCount at the start of this cycle
 		//   - pod: the pod state (including any stale condition from the previous cycle)
-		//   - expectResetID: the resetID that should be written by Reuse()
-		//   - isReuseCompleteBeforeReuse: result of IsReuseComplete() BEFORE calling Reuse()
-		//   - isReuseCompleteAfterReuse: result of IsReuseComplete() AFTER calling Reuse() but
+		//   - expectResetID: the resetID that should be written by Recycle()
+		//   - isRecycleCompleteBeforeRecycle: result of IsRecycleComplete() BEFORE calling Recycle()
+		//   - isRecycleCompleteAfterRecycle: result of IsRecycleComplete() AFTER calling Recycle() but
 		//     before the new condition is reported
-		//   - isReuseCompleteWithNewCondition: result of IsReuseComplete() after the pod's
+		//   - isRecycleCompleteWithNewCondition: result of IsRecycleComplete() after the pod's
 		//     ResetComplete condition is updated with the matching resetID
-		reuseCycles []struct {
-			reuseCount                  int32
+		recycleCycles []struct {
+			recycledCount                  int32
 			pod                         *corev1.Pod
 			expectResetID               string
-			isReuseCompleteBeforeReuse  bool
-			isReuseCompleteAfterReuse   bool
-			isReuseCompleteWithNewCond  bool
-			isReuseCompleteWithError    string
+			isRecycleCompleteBeforeRecycle  bool
+			isRecycleCompleteAfterRecycle   bool
+			isRecycleCompleteWithNewCond  bool
+			isRecycleCompleteWithError    string
 		}
 	}{
 		{
-			name: "three consecutive reuse cycles with strictly incrementing resetIDs",
-			reuseCycles: []struct {
-				reuseCount                  int32
+			name: "three consecutive recycle cycles with strictly incrementing resetIDs",
+			recycleCycles: []struct {
+				recycledCount                  int32
 				pod                         *corev1.Pod
 				expectResetID               string
-				isReuseCompleteBeforeReuse  bool
-				isReuseCompleteAfterReuse   bool
-				isReuseCompleteWithNewCond  bool
-				isReuseCompleteWithError    string
+				isRecycleCompleteBeforeRecycle  bool
+				isRecycleCompleteAfterRecycle   bool
+				isRecycleCompleteWithNewCond  bool
+				isRecycleCompleteWithError    string
 			}{
-				// Cycle 1: ReuseCount=0 → resetID="1", no prior condition
+				// Cycle 1: RecycledCount=0 → resetID="1", no prior condition
 				{
-					reuseCount:                 0,
+					recycledCount:                 0,
 					pod:                        &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "sbx-multi", Namespace: "default"}},
 					expectResetID:              "1",
-					isReuseCompleteBeforeReuse:  false, // no condition at all
-					isReuseCompleteAfterReuse:   false, // condition still not present
-					isReuseCompleteWithNewCond:  true,  // after condition with resetID="1" is reported
-					isReuseCompleteWithError:    "",
+					isRecycleCompleteBeforeRecycle:  false, // no condition at all
+					isRecycleCompleteAfterRecycle:   false, // condition still not present
+					isRecycleCompleteWithNewCond:  true,  // after condition with resetID="1" is reported
+					isRecycleCompleteWithError:    "",
 				},
-				// Cycle 2: ReuseCount=1 → resetID="2", stale condition from cycle 1 (resetID="1")
+				// Cycle 2: RecycledCount=1 → resetID="2", stale condition from cycle 1 (resetID="1")
 				{
-					reuseCount: 1,
+					recycledCount: 1,
 					pod: &corev1.Pod{
 						ObjectMeta: metav1.ObjectMeta{Name: "sbx-multi", Namespace: "default"},
 						Status: corev1.PodStatus{
@@ -4972,14 +4972,14 @@ func TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement(t *testing.T) {
 						},
 					},
 					expectResetID:              "2",
-					isReuseCompleteBeforeReuse:  false, // stale condition resetID="1" != request resetID would-be "2"
-					isReuseCompleteAfterReuse:   false, // condition still has resetID="1", annotation now has "2"
-					isReuseCompleteWithNewCond:  true,  // after condition updated with resetID="2"
-					isReuseCompleteWithError:    "",
+					isRecycleCompleteBeforeRecycle:  false, // stale condition resetID="1" != request resetID would-be "2"
+					isRecycleCompleteAfterRecycle:   false, // condition still has resetID="1", annotation now has "2"
+					isRecycleCompleteWithNewCond:  true,  // after condition updated with resetID="2"
+					isRecycleCompleteWithError:    "",
 				},
-				// Cycle 3: ReuseCount=2 → resetID="3", stale condition from cycle 2 (resetID="2")
+				// Cycle 3: RecycledCount=2 → resetID="3", stale condition from cycle 2 (resetID="2")
 				{
-					reuseCount: 2,
+					recycledCount: 2,
 					pod: &corev1.Pod{
 						ObjectMeta: metav1.ObjectMeta{Name: "sbx-multi", Namespace: "default"},
 						Status: corev1.PodStatus{
@@ -4994,37 +4994,37 @@ func TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement(t *testing.T) {
 						},
 					},
 					expectResetID:              "3",
-					isReuseCompleteBeforeReuse:  false, // stale condition resetID="2" != would-be request "3"
-					isReuseCompleteAfterReuse:   false, // annotation has "3", condition still has "2"
-					isReuseCompleteWithNewCond:  true,  // after condition updated with resetID="3"
-					isReuseCompleteWithError:    "",
+					isRecycleCompleteBeforeRecycle:  false, // stale condition resetID="2" != would-be request "3"
+					isRecycleCompleteAfterRecycle:   false, // annotation has "3", condition still has "2"
+					isRecycleCompleteWithNewCond:  true,  // after condition updated with resetID="3"
+					isRecycleCompleteWithError:    "",
 				},
 			},
 		},
 		{
-			name: "reuse cycle where previous reset failed then retried with incremented resetID",
-			reuseCycles: []struct {
-				reuseCount                  int32
+			name: "recycle cycle where previous reset failed then retried with incremented resetID",
+			recycleCycles: []struct {
+				recycledCount                  int32
 				pod                         *corev1.Pod
 				expectResetID               string
-				isReuseCompleteBeforeReuse  bool
-				isReuseCompleteAfterReuse   bool
-				isReuseCompleteWithNewCond  bool
-				isReuseCompleteWithError    string
+				isRecycleCompleteBeforeRecycle  bool
+				isRecycleCompleteAfterRecycle   bool
+				isRecycleCompleteWithNewCond  bool
+				isRecycleCompleteWithError    string
 			}{
-				// Cycle 1: ReuseCount=0 → resetID="1", reset fails
+				// Cycle 1: RecycledCount=0 → resetID="1", reset fails
 				{
-					reuseCount:                 0,
+					recycledCount:                 0,
 					pod:                        &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "sbx-fail-retry", Namespace: "default"}},
 					expectResetID:              "1",
-					isReuseCompleteBeforeReuse:  false,
-					isReuseCompleteAfterReuse:   false,
-					isReuseCompleteWithNewCond:  false, // this cycle reports failure
-					isReuseCompleteWithError:    "cleanup failed",
+					isRecycleCompleteBeforeRecycle:  false,
+					isRecycleCompleteAfterRecycle:   false,
+					isRecycleCompleteWithNewCond:  false, // this cycle reports failure
+					isRecycleCompleteWithError:    "cleanup failed",
 				},
-				// Cycle 2: ReuseCount=1 → resetID="2", stale failed condition from cycle 1
+				// Cycle 2: RecycledCount=1 → resetID="2", stale failed condition from cycle 1
 				{
-					reuseCount: 1,
+					recycledCount: 1,
 					pod: &corev1.Pod{
 						ObjectMeta: metav1.ObjectMeta{Name: "sbx-fail-retry", Namespace: "default"},
 						Status: corev1.PodStatus{
@@ -5039,10 +5039,10 @@ func TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement(t *testing.T) {
 						},
 					},
 					expectResetID:              "2",
-					isReuseCompleteBeforeReuse:  false, // stale failed condition, resetID mismatch
-					isReuseCompleteAfterReuse:   false, // annotation now has "2", condition still has "1"
-					isReuseCompleteWithNewCond:  true,  // after condition updated with success resetID="2"
-					isReuseCompleteWithError:    "",
+					isRecycleCompleteBeforeRecycle:  false, // stale failed condition, resetID mismatch
+					isRecycleCompleteAfterRecycle:   false, // annotation now has "2", condition still has "1"
+					isRecycleCompleteWithNewCond:  true,  // after condition updated with success resetID="2"
+					isRecycleCompleteWithError:    "",
 				},
 			},
 		},
@@ -5050,26 +5050,26 @@ func TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			for i, cycle := range tt.reuseCycles {
+			for i, cycle := range tt.recycleCycles {
 				t.Run(fmt.Sprintf("cycle_%d", i+1), func(t *testing.T) {
 					// Build a fresh fake client with the cycle's pod state
 					cli := newFakeClient(cycle.pod)
-					reuser := NewAcsPodResetReuser(cli)
+					recycler := NewAcsPodResetRecycler(cli)
 
 					sandbox := &agentsv1alpha1.Sandbox{
 						ObjectMeta: metav1.ObjectMeta{Name: cycle.pod.Name, Namespace: cycle.pod.Namespace},
-						Status:     agentsv1alpha1.SandboxStatus{ReuseCount: cycle.reuseCount},
+						Status:     agentsv1alpha1.SandboxStatus{RecycledCount: cycle.recycledCount},
 					}
 
-					// Step 1: Check IsReuseComplete BEFORE calling Reuse (stale condition check)
-					complete, err := reuser.IsReuseComplete(context.TODO(), sandbox, cycle.pod)
-					require.NoError(t, err, "IsReuseComplete before Reuse should not error")
-					assert.Equal(t, cycle.isReuseCompleteBeforeReuse, complete,
-						"IsReuseComplete before Reuse (cycle %d)", i+1)
+					// Step 1: Check IsRecycleComplete BEFORE calling Recycle (stale condition check)
+					complete, err := recycler.IsRecycleComplete(context.TODO(), sandbox, cycle.pod)
+					require.NoError(t, err, "IsRecycleComplete before Recycle should not error")
+					assert.Equal(t, cycle.isRecycleCompleteBeforeRecycle, complete,
+						"IsRecycleComplete before Recycle (cycle %d)", i+1)
 
-					// Step 2: Call Reuse and verify the annotation is written with the correct resetID
-					err = reuser.Reuse(context.TODO(), sandbox, cycle.pod)
-					require.NoError(t, err, "Reuse should succeed (cycle %d)", i+1)
+					// Step 2: Call Recycle and verify the annotation is written with the correct resetID
+					err = recycler.Recycle(context.TODO(), sandbox, cycle.pod)
+					require.NoError(t, err, "Recycle should succeed (cycle %d)", i+1)
 
 					// Read the updated pod from the fake client
 					updatedPod := &corev1.Pod{}
@@ -5082,30 +5082,30 @@ func TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement(t *testing.T) {
 					var req AcsResetRequest
 					require.NoError(t, json.Unmarshal([]byte(raw), &req))
 					assert.Equal(t, cycle.expectResetID, req.ResetID,
-						"resetID should be ReuseCount+1 (cycle %d)", i+1)
+						"resetID should be RecycledCount+1 (cycle %d)", i+1)
 
-					// Step 3: Check IsReuseComplete AFTER calling Reuse but before new condition is reported
+					// Step 3: Check IsRecycleComplete AFTER calling Recycle but before new condition is reported
 					// The annotation now has the new resetID, but the condition still has the old one.
-					complete, err = reuser.IsReuseComplete(context.TODO(), sandbox, updatedPod)
-					require.NoError(t, err, "IsReuseComplete after Reuse should not error")
-					assert.Equal(t, cycle.isReuseCompleteAfterReuse, complete,
-						"IsReuseComplete after Reuse (cycle %d)", i+1)
+					complete, err = recycler.IsRecycleComplete(context.TODO(), sandbox, updatedPod)
+					require.NoError(t, err, "IsRecycleComplete after Recycle should not error")
+					assert.Equal(t, cycle.isRecycleCompleteAfterRecycle, complete,
+						"IsRecycleComplete after Recycle (cycle %d)", i+1)
 
 					// Step 4: Simulate the ACS runtime reporting the result by updating the
 					// pod's ResetComplete condition with the matching resetID.
-					if cycle.isReuseCompleteWithError != "" {
+					if cycle.isRecycleCompleteWithError != "" {
 						// Simulate a failure condition
 						updatedPod.Status.Conditions = []corev1.PodCondition{
 							{
 								Type:    PodConditionResetComplete,
 								Status:  corev1.ConditionFalse,
 								Reason:  PodConditionResetReasonFailed,
-								Message: fmt.Sprintf(`{"resetID":"%s","startTime":"t1","finishTime":"t2","error":"%s"}`, cycle.expectResetID, cycle.isReuseCompleteWithError),
+								Message: fmt.Sprintf(`{"resetID":"%s","startTime":"t1","finishTime":"t2","error":"%s"}`, cycle.expectResetID, cycle.isRecycleCompleteWithError),
 							},
 						}
-						complete, err = reuser.IsReuseComplete(context.TODO(), sandbox, updatedPod)
-						require.Error(t, err, "IsReuseComplete with failure condition should error")
-						assert.Contains(t, err.Error(), cycle.isReuseCompleteWithError)
+						complete, err = recycler.IsRecycleComplete(context.TODO(), sandbox, updatedPod)
+						require.Error(t, err, "IsRecycleComplete with failure condition should error")
+						assert.Contains(t, err.Error(), cycle.isRecycleCompleteWithError)
 						assert.False(t, complete)
 					} else {
 						// Simulate a success condition
@@ -5117,10 +5117,10 @@ func TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement(t *testing.T) {
 								Message: fmt.Sprintf(`{"resetID":"%s","startTime":"t1","finishTime":"t2"}`, cycle.expectResetID),
 							},
 						}
-						complete, err = reuser.IsReuseComplete(context.TODO(), sandbox, updatedPod)
-						require.NoError(t, err, "IsReuseComplete with matching condition should not error")
-						assert.Equal(t, cycle.isReuseCompleteWithNewCond, complete,
-							"IsReuseComplete with new condition (cycle %d)", i+1)
+						complete, err = recycler.IsRecycleComplete(context.TODO(), sandbox, updatedPod)
+						require.NoError(t, err, "IsRecycleComplete with matching condition should not error")
+						assert.Equal(t, cycle.isRecycleCompleteWithNewCond, complete,
+							"IsRecycleComplete with new condition (cycle %d)", i+1)
 					}
 				})
 			}
@@ -5128,23 +5128,23 @@ func TestAcsPodResetReuser_MultipleReuse_ResetIDIncrement(t *testing.T) {
 	}
 }
 
-// TestAcsPodResetReuser_Reuse_Idempotent verifies that calling Reuse twice
-// with the same ReuseCount does NOT patch the pod a second time (the existing
+// TestAcsPodResetRecycler_Recycle_Idempotent verifies that calling Recycle twice
+// with the same RecycledCount does NOT patch the pod a second time (the existing
 // annotation already carries the same resetID).
-func TestAcsPodResetReuser_Reuse_Idempotent(t *testing.T) {
+func TestAcsPodResetRecycler_Recycle_Idempotent(t *testing.T) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "sbx-idempotent", Namespace: "default"},
 	}
 	sandbox := &agentsv1alpha1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{Name: "sbx-idempotent", Namespace: "default"},
-		Status:     agentsv1alpha1.SandboxStatus{ReuseCount: 3},
+		Status:     agentsv1alpha1.SandboxStatus{RecycledCount: 3},
 	}
 
 	cli := newFakeClient(pod)
-	reuser := NewAcsPodResetReuser(cli)
+	recycler := NewAcsPodResetRecycler(cli)
 
 	// First call should patch the annotation
-	err := reuser.Reuse(context.TODO(), sandbox, pod)
+	err := recycler.Recycle(context.TODO(), sandbox, pod)
 	require.NoError(t, err)
 
 	updatedPod := &corev1.Pod{}
@@ -5156,15 +5156,15 @@ func TestAcsPodResetReuser_Reuse_Idempotent(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(raw1), &req1))
 	assert.Equal(t, "4", req1.ResetID)
 
-	// Second call with the same ReuseCount should be a no-op (idempotent)
-	// The pod object passed to Reuse already has the annotation from the first call
+	// Second call with the same RecycledCount should be a no-op (idempotent)
+	// The pod object passed to Recycle already has the annotation from the first call
 	// (because we pass updatedPod, which was read from the fake client).
-	err = reuser.Reuse(context.TODO(), sandbox, updatedPod)
+	err = recycler.Recycle(context.TODO(), sandbox, updatedPod)
 	require.NoError(t, err)
 
 	// Verify the annotation is unchanged
 	updatedPod2 := &corev1.Pod{}
 	require.NoError(t, cli.Get(context.TODO(), client.ObjectKey{Name: pod.Name, Namespace: pod.Namespace}, updatedPod2))
 	raw2 := updatedPod2.Annotations[utils.PodAnnotationAcsResetRequest]
-	assert.Equal(t, raw1, raw2, "annotation should be unchanged after idempotent Reuse call")
+	assert.Equal(t, raw1, raw2, "annotation should be unchanged after idempotent Recycle call")
 }

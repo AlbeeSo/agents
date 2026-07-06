@@ -70,7 +70,7 @@ type acsControl struct {
 	// stay shared with the community CommonControl path.
 	podControl        *PodControl
 	checkpointControl *CheckpointControl
-	reuseControl      *SandboxReuseControl
+	recycleControl      *SandboxRecycleControl
 }
 
 func NewAcsControl(args SandboxControlArgs) SandboxControl {
@@ -98,11 +98,11 @@ func NewAcsControl(args SandboxControlArgs) SandboxControl {
 	// Build a dedicated PodControl whose generator wraps GenerateAcsPodFromSandbox
 	// (ACS-specific customization + cache-backed sidecar injection) and adds
 	// resume-only annotations when transitioning into the Resuming phase.
-	reuseConfig := args.ReuseConfig
-	if reuseConfig.Reuser == nil {
-		reuseConfig.Reuser = NewAcsPodResetReuser(args.Client)
+	recycleConfig := args.RecycleConfig
+	if recycleConfig.Recycler == nil {
+		recycleConfig.Recycler = NewAcsPodResetRecycler(args.Client)
 	}
-	control.reuseControl = NewSandboxReuseControl(args.Client, args.Recorder, reuseConfig)
+	control.recycleControl = NewSandboxRecycleControl(args.Client, args.Recorder, recycleConfig)
 	control.podControl = NewPodControl(args.Client, args.Recorder, func(ctx context.Context, gargs PodGenerateArgs) (*corev1.Pod, error) {
 		pod, err := GenerateAcsPodFromSandbox(ctx, gargs)
 		if err != nil {
@@ -116,8 +116,8 @@ func NewAcsControl(args SandboxControlArgs) SandboxControl {
 	return control
 }
 
-func (r *acsControl) EnsureSandboxReused(ctx context.Context, args EnsureFuncArgs) (time.Duration, error) {
-	return r.reuseControl.ensureSandboxReused(ctx, args)
+func (r *acsControl) EnsureSandboxRecycled(ctx context.Context, args EnsureFuncArgs) (time.Duration, error) {
+	return r.recycleControl.ensureSandboxRecycled(ctx, args)
 }
 
 func (r *acsControl) EnsureSandboxRunning(ctx context.Context, args EnsureFuncArgs) (time.Duration, error) {
@@ -948,7 +948,7 @@ type AcsResetResult struct {
 	Error      string `json:"error,omitempty"`
 }
 
-// AcsPodResetReuser implements SandboxReuser for the ACS environment.
+// AcsPodResetRecycler implements SandboxRecycler for the ACS environment.
 // It uses the ACS-specific annotation key (sandbox.alibabacloud.com/reset-request)
 // to trigger a sandbox reset and polls the ResetComplete Pod condition for the
 // result. The protocol is as follows:
@@ -957,23 +957,23 @@ type AcsResetResult struct {
 //	Response: Pod condition type=ResetComplete, status=True/False,
 //	          reason=ResetSucceeded/ResetFailed/ResetTimeout,
 //	          message=JSON{resetID, startTime, finishTime, error}
-type AcsPodResetReuser struct {
+type AcsPodResetRecycler struct {
 	client client.Client
 }
 
-// NewAcsPodResetReuser creates a SandboxReuser that uses the ACS-specific
+// NewAcsPodResetRecycler creates a SandboxRecycler that uses the ACS-specific
 // annotation key (sandbox.alibabacloud.com/reset-request) for the reset-request
 // protocol.
-func NewAcsPodResetReuser(c client.Client) SandboxReuser {
-	return &AcsPodResetReuser{client: c}
+func NewAcsPodResetRecycler(c client.Client) SandboxRecycler {
+	return &AcsPodResetRecycler{client: c}
 }
 
-// Reuse patches the Pod with a reset-request annotation containing a JSON
+// Recycle patches the Pod with a reset-request annotation containing a JSON
 // payload with resetID (idempotency key) and requestTime. The ACS runtime
 // (vk / envd) observes this annotation and performs the actual cleanup.
-func (r *AcsPodResetReuser) Reuse(ctx context.Context, sandbox *agentsv1alpha1.Sandbox, pod *corev1.Pod) error {
+func (r *AcsPodResetRecycler) Recycle(ctx context.Context, sandbox *agentsv1alpha1.Sandbox, pod *corev1.Pod) error {
 	request := AcsResetRequest{
-		ResetID:     fmt.Sprintf("%d", sandbox.Status.ReuseCount+1),
+		ResetID:     fmt.Sprintf("%d", sandbox.Status.RecycledCount+1),
 		RequestTime: time.Now().UTC().Format(time.RFC3339),
 		GracePeriod: 1,
 	}
@@ -1004,13 +1004,13 @@ func (r *AcsPodResetReuser) Reuse(ctx context.Context, sandbox *agentsv1alpha1.S
 	return nil
 }
 
-// IsReuseComplete checks the Pod's ResetComplete condition for the result of
+// IsRecycleComplete checks the Pod's ResetComplete condition for the result of
 // a previously triggered reset. It validates the resetID in the condition message
 // against the current reset request to prevent false-positive completion from
 // stale conditions left by a previous reset cycle.
 // Returns (true, nil) on success, (false, err) on failure, (false, nil) if
 // still in progress.
-func (r *AcsPodResetReuser) IsReuseComplete(_ context.Context, _ *agentsv1alpha1.Sandbox, pod *corev1.Pod) (bool, error) {
+func (r *AcsPodResetRecycler) IsRecycleComplete(_ context.Context, _ *agentsv1alpha1.Sandbox, pod *corev1.Pod) (bool, error) {
 	cond := utils.GetPodCondition(&pod.Status, PodConditionResetComplete)
 	if cond == nil {
 		klog.InfoS("ACS reset waiting: condition not yet present", "pod", klog.KObj(pod))
@@ -1019,7 +1019,7 @@ func (r *AcsPodResetReuser) IsReuseComplete(_ context.Context, _ *agentsv1alpha1
 
 	// Validate that the ResetComplete condition is for the CURRENT reset request.
 	// Without this check, a stale condition from a previous reset cycle would
-	// cause a false-positive completion, leading to premature reuse success.
+	// cause a false-positive completion, leading to premature recycle success.
 	var result AcsResetResult
 	if err := json.Unmarshal([]byte(cond.Message), &result); err != nil {
 		klog.InfoS("ACS reset waiting: cannot parse ResetComplete message", "pod", klog.KObj(pod), "message", cond.Message)
