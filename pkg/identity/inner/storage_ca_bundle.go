@@ -57,13 +57,13 @@ const (
 
 func init() {
 	identity.RegisterCABundleSpec(identity.CABundleSpec{
-		Name:              StorageCABundleName,
-		SecretName:        StorageCASecretName,
-		SecretDataKey:     StorageCASecretKey,
-		VolumeName:        storageCAVolumeName,
-		MountPath:         innerCAMountDir,
-		SubPath:           "", // mount the whole Secret as a directory
-		ReadOnly:          true,
+		Name:                  StorageCABundleName,
+		SecretName:            StorageCASecretName,
+		SecretDataKey:         StorageCASecretKey,
+		VolumeName:            storageCAVolumeName,
+		MountPath:             innerCAMountDir,
+		SubPath:               "", // mount the whole Secret as a directory
+		ReadOnly:              true,
 		ContainerSelector:     func(_ *corev1.Container, _ int) bool { return false }, // csi-agent-sidecar is an InitContainer, not a regular Container
 		InitContainerSelector: identity.ByContainerName(sidecarutils.ContainerNameCSIAgentSidecar),
 		EnvVars: []corev1.EnvVar{

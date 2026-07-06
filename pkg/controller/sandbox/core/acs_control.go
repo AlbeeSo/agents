@@ -70,7 +70,7 @@ type acsControl struct {
 	// stay shared with the community CommonControl path.
 	podControl        *PodControl
 	checkpointControl *CheckpointControl
-	recycleControl      *SandboxRecycleControl
+	recycleControl    *SandboxRecycleControl
 }
 
 func NewAcsControl(args SandboxControlArgs) SandboxControl {
