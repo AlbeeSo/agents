@@ -2,7 +2,7 @@
 
 ## 工具简介
 
-`sandbox-diagnose` 是一个 AI 助手 skill，用于分析指定集群中单个 Sandbox 的完整生命周期时间线，自动检测创建、休眠、唤醒、删除各环节的耗时异常。
+`sandbox-diagnose` 是一个 AI 助手 skill，用于分析指定集群中单个 Sandbox 的完整生命周期时间线，自动检测创建、休眠、唤醒、删除、认领、升级各环节的耗时异常。
 
 ## 使用方式
 
@@ -38,7 +38,7 @@
   Cluster:    cdf93d612b1e5474db5fe6c97b0698c46 (Acs)
   Sandbox:    opencode-sandbox-test-frj47
   Duration:   24h
-  Threshold:  Create:30s Pause:10s Resume:30s Delete:30s Claim:60s InplaceUpdate:30s
+  Threshold:  Create:30s Pause:10s Resume:30s Delete:30s Claim:60s InplaceUpdate:30s Upgrade:120s
   Events:     261 total (ctrl=170, pod_audit=58, sbx_audit=33)
   Controller: v0.5.16
   Mode:       verbose (all events in table format)
@@ -71,7 +71,7 @@
 ```
 
 - `Round 5` — 第 5 轮
-- `Resume` — 类型（Create / Pause / Resume / Delete / Claim）
+- `Resume` — 类型（Create / Pause / Resume / Delete / Claim / Upgrade）
 - `6s` — 耗时（完成的 round 为实际耗时，未完成的为已经过时间）
 - `OK` / `SLOW` / `incomplete` — 状态（详见下方 Status 说明）
 
@@ -210,6 +210,7 @@
 | Claim（无 InplaceUpdate） | <100ms | >5s | `"sandbox picked"` → `"Successfully claimed sandbox"` |
 | Claim（有 InplaceUpdate） | ~5-10s | >60s | `"sandbox picked"` → `"Successfully claimed sandbox"`（含 WaitReady） |
 | InplaceUpdate | ~5-10s | >30s | `InplaceUpdate=False/InplaceUpdating` → `InplaceUpdate=True/Succeeded` 或 `Failed` |
+| Upgrade | ~60s | >120s | `"Sandbox phase started" phase=Upgrading` 或 `"applying patch to sandbox"` → status (phase=Running, Ready=True, Upgrading=True/Succeeded) |
 
 ---
 

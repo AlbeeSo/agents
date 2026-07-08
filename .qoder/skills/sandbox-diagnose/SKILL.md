@@ -65,7 +65,7 @@ ali cs <cluster-id> shell "kubectl get pods -n <ns>"
 
 分析基于同目录的 [`acs-sandbox-lifecycle.md`](./acs-sandbox-lifecycle.md)，其中包含：
 - Phase 状态机与 Condition 转换
-- 各链路关键日志序列（创建/休眠/唤醒/删除/认领/原地更新）
+- 各链路关键日志序列（创建/休眠/唤醒/删除/认领/原地更新/重建升级）
 - 异常判断标准（时间阈值）
 
 ## 执行步骤
@@ -119,6 +119,7 @@ python3 .qoder/skills/sandbox-diagnose/sandbox-diagnose.py <cluster-id> <sandbox
 | Claim（无 InplaceUpdate） | <100ms | >5s | `"sandbox picked"` → `"Successfully claimed sandbox"` |
 | Claim（有 InplaceUpdate） | ~5-10s | >60s | `"sandbox picked"` → `"Successfully claimed sandbox"`（含 WaitReady，取决于镜像拉取速度） |
 | InplaceUpdate | ~5-10s | >30s | `InplaceUpdate=False/InplaceUpdating` → `InplaceUpdate=True/Succeeded` 或 `Failed` |
+| Upgrade | ~60s | >120s | `"Sandbox phase started" phase=Upgrading` 或 `"applying patch to sandbox"` → status (phase=Running, Ready=True, Upgrading=True/Succeeded) |
 
 注意：`resume_stage_mismatch` 是正常的唤醒分支路径，不计入异常。
 

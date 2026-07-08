@@ -108,6 +108,16 @@ INPLACE_UPDATE_FAILED = "INPLACE_UPDATE_FAILED"
 INPLACE_UPDATE_NOT_COMPLETED = "INPLACE_UPDATE_NOT_COMPLETED"
 IMAGE_MISMATCH = "IMAGE_MISMATCH"
 RECONCILE_END = "RECONCILE_END"
+# Upgrade lifecycle events (triggered by SandboxUpdateOps)
+UPGRADE_APPLY_PATCH = "UPGRADE_APPLY_PATCH"
+UPGRADE_PRE_RESULT = "UPGRADE_PRE_RESULT"
+UPGRADE_PRE_DONE = "UPGRADE_PRE_DONE"
+UPGRADE_POD_PROGRESS = "UPGRADE_POD_PROGRESS"
+UPGRADE_POD_DONE = "UPGRADE_POD_DONE"
+UPGRADE_POD_FAILED = "UPGRADE_POD_FAILED"
+UPGRADE_POST_RESULT = "UPGRADE_POST_RESULT"
+UPGRADE_POST_DONE = "UPGRADE_POST_DONE"
+UPGRADE_POST_FAILED = "UPGRADE_POST_FAILED"
 CTRL_OTHER = "CTRL_OTHER"
 
 # Claim lifecycle events
@@ -174,6 +184,15 @@ EVENT_LABELS = {
     INPLACE_UPDATE_NOT_COMPLETED: "inplace update not completed yet",
     IMAGE_MISMATCH: "init container image mismatch",
     RECONCILE_END: "reconcile finished",
+    UPGRADE_APPLY_PATCH: "Applying patch to sandbox",
+    UPGRADE_PRE_RESULT: "preUpgrade result",
+    UPGRADE_PRE_DONE: "preUpgrade completed",
+    UPGRADE_POD_PROGRESS: "UpgradePod step in progress",
+    UPGRADE_POD_DONE: "UpgradePod step completed",
+    UPGRADE_POD_FAILED: "UpgradePod step failed",
+    UPGRADE_POST_RESULT: "postUpgrade result",
+    UPGRADE_POST_DONE: "postUpgrade completed",
+    UPGRADE_POST_FAILED: "postUpgrade failed",
     CLAIM_PICKED: "sandbox picked",
     CLAIM_LOCKING: "locking sandbox via update",
     CLAIM_LOCKED: "sandbox locked",
@@ -199,6 +218,7 @@ DEFAULT_THRESHOLDS = {
     ROUND_DELETE: 30,
     ROUND_CLAIM: 60,
     ROUND_INPLACE_UPDATE: 30,
+    ROUND_UPGRADE: 120,
 }
 
 
@@ -288,31 +308,20 @@ def fmt_table(headers, rows, alignments=None):
 def run_audit_query(cluster_id, duration, query):
     """Run audit query and return raw output as a single string.
 
-    For ACS clusters, queries meta-k8s-log SLS project directly
-    since ali cs audit uses the wrong project for ACS.
+    Uses 'ali cs audit' for all cluster types (ACK and ACS), since ali cs
+    correctly maps ACS clusters to the acs-meta-k8s-log SLS project.
     """
     all_output = []
     page = 0
     while True:
         page += 1
-        if is_acs_cluster(cluster_id):
-            project = get_sls_project(cluster_id)
-            full_query = f"__topic__: {cluster_id} and {query}"
-            cmd = [
-                ALI_BIN, "sls", project, "audit-k8s-log",
-                "--page-size", str(PAGE_SIZE),
-                "--page", str(page),
-                "--since", duration,
-                full_query,
-            ]
-        else:
-            cmd = [
-                ALI_BIN, "cs", cluster_id, "audit",
-                "--page-size", str(PAGE_SIZE),
-                "--page", str(page),
-                "--since", duration,
-                query,
-            ]
+        cmd = [
+            ALI_BIN, "cs", cluster_id, "audit",
+            "--page-size", str(PAGE_SIZE),
+            "--page", str(page),
+            "--since", duration,
+            query,
+        ]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
             output = result.stdout
@@ -409,9 +418,10 @@ def _refresh_sls_auth(cluster_id):
 def run_sls_query(cluster_id, duration, query):
     """Run controller SLS query with pagination.
 
-    For ACS clusters, queries meta-k8s-log SLS project directly
-    since ali cs sls uses the wrong project for ACS.
-    Auto-refreshes auth via meta cluster on first auth failure.
+    Uses 'ali cs sls' for all cluster types (ACK and ACS), since ali cs
+    correctly maps ACS clusters to the acs-meta-k8s-log SLS project and
+    meta-container-stdout logstore.
+    Auto-refreshes auth via meta cluster on first auth failure (ACS only).
 
     Returns list of (sls_time, content) tuples where sls_time is the
     _time_ field from SLS metadata (ISO 8601) and content is the log line.
@@ -423,24 +433,13 @@ def run_sls_query(cluster_id, duration, query):
     _sls_image_name = None
     while True:
         page += 1
-        if is_acs_cluster(cluster_id):
-            project = get_sls_project(cluster_id)
-            full_query = f"_namespace_: {cluster_id} and {query}"
-            cmd = [
-                ALI_BIN, "sls", project, "agent-sandbox-controller",
-                "--page-size", str(PAGE_SIZE),
-                "--page", str(page),
-                "--since", duration,
-                full_query,
-            ]
-        else:
-            cmd = [
-                ALI_BIN, "cs", cluster_id, "sls", "agent-sandbox-controller",
-                "--page-size", str(PAGE_SIZE),
-                "--page", str(page),
-                "--since", duration,
-                query,
-            ]
+        cmd = [
+            ALI_BIN, "cs", cluster_id, "sls", "agent-sandbox-controller",
+            "--page-size", str(PAGE_SIZE),
+            "--page", str(page),
+            "--since", duration,
+            query,
+        ]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
             output = result.stdout
@@ -602,6 +601,25 @@ def classify_message(msg):
         return IMAGE_MISMATCH
     if "reconcile finished" in m:
         return RECONCILE_END
+    # Upgrade lifecycle events (triggered by SandboxUpdateOps)
+    if "applying patch to sandbox" in m:
+        return UPGRADE_APPLY_PATCH
+    if "preupgrade result" in m:
+        return UPGRADE_PRE_RESULT
+    if "preupgrade completed" in m:
+        return UPGRADE_PRE_DONE
+    if "upgradepod step in progress" in m:
+        return UPGRADE_POD_PROGRESS
+    if "upgradepod step completed" in m:
+        return UPGRADE_POD_DONE
+    if "upgradepod step failed" in m:
+        return UPGRADE_POD_FAILED
+    if "postupgrade result" in m:
+        return UPGRADE_POST_RESULT
+    if "postupgrade completed" in m:
+        return UPGRADE_POST_DONE
+    if "postupgrade failed" in m:
+        return UPGRADE_POST_FAILED
     return CTRL_OTHER
 
 
@@ -707,7 +725,7 @@ def _extract_status_detail(line):
         if phase:
             details.append(f"phase={phase}")
 
-        for cond_type in ("Ready", "SandboxPaused", "SandboxResumed", "RuntimeInitialized", "InplaceUpdate"):
+        for cond_type in ("Ready", "SandboxPaused", "SandboxResumed", "RuntimeInitialized", "InplaceUpdate", "Upgrading"):
             cond = _find_condition(status, cond_type)
             if cond:
                 s = cond.get("status", "?")
@@ -716,7 +734,7 @@ def _extract_status_detail(line):
                 if reason:
                     label += f"/{reason}"
                 msg = cond.get("message", "")
-                if msg and cond_type == "InplaceUpdate":
+                if msg and cond_type in ("InplaceUpdate", "Upgrading"):
                     truncated = msg[:200] + "..." if len(msg) > 200 else msg
                     label += f": {truncated}"
                 details.append(label)
@@ -725,12 +743,12 @@ def _extract_status_detail(line):
 
     # Fallback: regex-based extraction (handles escaped quotes from klog)
     details = []
-    for phase in ("Running", "Paused", "Resuming", "Pending"):
+    for phase in ("Running", "Paused", "Resuming", "Upgrading", "Pending"):
         if re.search(rf'\\?"phase\\?"\s*:\\?\s*\\?"{phase}\\?"', line):
             details.append(f"phase={phase}")
             break
 
-    for cond in ("Ready", "SandboxPaused", "SandboxResumed", "InplaceUpdate"):
+    for cond in ("Ready", "SandboxPaused", "SandboxResumed", "InplaceUpdate", "Upgrading"):
         cm = re.search(
             rf'\\?"type\\?"\s*:\\?\s*\\?"{cond}\\?"[^}}]*\\?"status\\?"\s*:\\?\s*\\?"(\w+)\\?"', line
         )
@@ -897,6 +915,16 @@ def parse_ctrl_line(line, sls_time=None):
         if resize_m:
             parts.append(f"hasResizeBody={resize_m.group(1)}")
         detail = ", ".join(parts) if parts else None
+
+    # Upgrade event detail extraction
+    if event_type in (UPGRADE_PRE_RESULT, UPGRADE_POST_RESULT):
+        result_m = re.search(r'result="([^"]*)"', line)
+        detail = result_m.group(1) if result_m else None
+    if event_type == UPGRADE_POD_PROGRESS:
+        step_m = re.search(r'step="([^"]*)"', line)
+        detail = step_m.group(1) if step_m else None
+    if event_type in (UPGRADE_POD_FAILED, UPGRADE_POST_FAILED):
+        detail = _extract_error_detail(line)
 
     if event_type == CLAIM_READY:
         cost_m = re.search(r'cost="([\d.]+\w*)"', line)
@@ -1089,14 +1117,14 @@ def _extract_sbx_status(record):
 
         for c in status.get("conditions", []):
             ctype = c.get("type", "")
-            if ctype in ("Ready", "SandboxPaused", "SandboxResumed", "InplaceUpdate"):
+            if ctype in ("Ready", "SandboxPaused", "SandboxResumed", "InplaceUpdate", "Upgrading"):
                 cstatus = c.get("status", "?")
                 reason = c.get("reason", "")
                 label = f"{ctype}={cstatus}"
                 if reason:
                     label += f"({reason})"
                 msg = c.get("message", "")
-                if msg and ctype == "InplaceUpdate":
+                if msg and ctype in ("InplaceUpdate", "Upgrading"):
                     truncated = msg[:200] + "..." if len(msg) > 200 else msg
                     label += f": {truncated}"
                 details.append(label)
@@ -1253,6 +1281,8 @@ def detect_rounds(timeline):
             return ROUND_PAUSE
         if "Resuming" in detail:
             return ROUND_RESUME
+        if "Upgrading" in detail:
+            return ROUND_UPGRADE
         return None
 
     for evt in timeline:
@@ -1313,6 +1343,11 @@ def detect_rounds(timeline):
             current = _new_round(ROUND_CLAIM, evt)
             continue
 
+        # ── UPGRADE_APPLY_PATCH: upgrade round starter (fallback) ──
+        if et == UPGRADE_APPLY_PATCH and current is None:
+            current = _new_round(ROUND_UPGRADE, evt)
+            continue
+
         # ── Accumulate into current round ──
         if current is not None:
             current["events"].append(evt)
@@ -1360,6 +1395,10 @@ def detect_rounds(timeline):
                 current["end"] = evt
                 rounds.append(current)
                 current = None
+            elif et == AVAILABLE and current["type"] == ROUND_UPGRADE:
+                current["end"] = evt
+                rounds.append(current)
+                current = None
             # ── New round preempts current ──
             elif et == PHASE_STARTED:
                 rounds.append(current)
@@ -1371,6 +1410,9 @@ def detect_rounds(timeline):
             elif et == CLAIM_PICKED:
                 rounds.append(current)
                 current = _new_round(ROUND_CLAIM, evt)
+            elif et == UPGRADE_APPLY_PATCH:
+                rounds.append(current)
+                current = _new_round(ROUND_UPGRADE, evt)
             elif et == PATCH_PAUSE and current["type"] not in (ROUND_PAUSE,):
                 rounds.append(current)
                 current = _new_round(ROUND_PAUSE, evt)
@@ -1658,6 +1700,22 @@ def analyze(cluster_id, sandbox_name, duration, threshold_sec):
                             "hibernate_incomplete": True,
                             "hibernate_elapsed": elapsed,
                         })
+
+        if rnd["type"] == ROUND_UPGRADE:
+            has_upgrade_failure = any(
+                e["event_type"] in (UPGRADE_POD_FAILED, UPGRADE_POST_FAILED)
+                for e in rnd["events"]
+            )
+            if has_upgrade_failure:
+                already_flagged = any(a["round_index"] == i for a in anomalies)
+                if not already_flagged:
+                    anomalies.append({
+                        "round_index": i,
+                        "round_type": rnd["type"],
+                        "duration": dur if dur else None,
+                        "threshold": effective_threshold,
+                        "upgrade_failed": True,
+                    })
 
     return {
         "cluster_id": cluster_id,
@@ -2008,7 +2066,8 @@ def _evt_marker(evt):
     """Return a visual marker for an event based on its type."""
     if evt["event_type"] in (AVAILABLE, PAUSE_SUCCESS, CLAIM_SUCCESS):
         return ">>>"
-    if evt["event_type"] in (ERROR, POST_INIT_FAIL, RESUME_MISMATCH, CREATE_FAILED, CSI_MOUNT_FAIL, INPLACE_UPDATE_FAILED, IMAGE_MISMATCH):
+    if evt["event_type"] in (ERROR, POST_INIT_FAIL, RESUME_MISMATCH, CREATE_FAILED, CSI_MOUNT_FAIL,
+                             INPLACE_UPDATE_FAILED, IMAGE_MISMATCH, UPGRADE_POD_FAILED, UPGRADE_POST_FAILED):
         return "!!!"
     return ""
 
@@ -2202,12 +2261,13 @@ def _print_round(rnd, index, anomaly_indices, verbose, anomalies=None):
             marker = " "
             if evt["event_type"] in (AVAILABLE, PAUSE_SUCCESS):
                 marker = ">"
-            elif evt["event_type"] in (ERROR, POST_INIT_FAIL, RESUME_MISMATCH, CREATE_FAILED):
+            elif evt["event_type"] in (ERROR, POST_INIT_FAIL, RESUME_MISMATCH, CREATE_FAILED,
+                                       UPGRADE_POD_FAILED, UPGRADE_POST_FAILED):
                 marker = "!"
 
             print(f"  {marker} {ts}  [{src:5s}]  {label}{detail}")
 
-    if is_anomaly and not verbose and rnd["type"] in (ROUND_PAUSE, ROUND_RESUME):
+    if is_anomaly and not verbose and rnd["type"] in (ROUND_PAUSE, ROUND_RESUME, ROUND_UPGRADE):
         cond_timeline = _extract_condition_timeline(rnd["events"])
         if cond_timeline:
             print(f"\n  Pod Condition Timeline:")
@@ -2401,6 +2461,30 @@ def _print_summary(report):
                     print(f"      Root cause: InplaceUpdate WaitReady exceeded threshold")
                 else:
                     print(f"      Root cause: claim did not complete in time")
+
+            if a["round_type"] == ROUND_UPGRADE:
+                if a.get("upgrade_failed"):
+                    for e in rnd["events"]:
+                        if e["event_type"] == UPGRADE_POD_FAILED:
+                            err = e.get("detail", "unknown error")
+                            print(f"      Root cause: UpgradePod step failed — {err}")
+                            break
+                        if e["event_type"] == UPGRADE_POST_FAILED:
+                            err = e.get("detail", "unknown error")
+                            print(f"      Root cause: postUpgrade step failed — {err}")
+                            break
+                else:
+                    has_pre = any(e["event_type"] == UPGRADE_PRE_RESULT for e in rnd["events"])
+                    has_pod_done = any(e["event_type"] == UPGRADE_POD_DONE for e in rnd["events"])
+                    has_post = any(e["event_type"] == UPGRADE_POST_RESULT for e in rnd["events"])
+                    if not has_pre:
+                        print(f"      Root cause: upgrade stuck at PreUpgrade phase")
+                    elif not has_pod_done:
+                        print(f"      Root cause: upgrade stuck at UpgradePod phase (Pod rebuild)")
+                    elif not has_post:
+                        print(f"      Root cause: upgrade stuck at PostUpgrade phase")
+                    else:
+                        print(f"      Root cause: upgrade exceeded time threshold")
     else:
         print(f"\n  Anomalies: 0")
 
@@ -2449,7 +2533,7 @@ def main():
     parser.add_argument(
         "--threshold", type=int, default=None,
         help="Override anomaly threshold for all round types "
-             "(default: per-type — Create:30s Pause:10s Resume:30s Delete:30s Claim:60s InplaceUpdate:30s)"
+             "(default: per-type — Create:30s Pause:10s Resume:30s Delete:30s Claim:60s InplaceUpdate:30s Upgrade:120s)"
     )
     parser.add_argument(
         "--verbose", "-v", action="store_true",
