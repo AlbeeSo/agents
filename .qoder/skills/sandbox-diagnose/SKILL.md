@@ -63,9 +63,9 @@ ali cs <cluster-id> shell "kubectl get pods -n <ns>"
 
 ## 生命周期参考
 
-分析基于 memory 中的 `reference-sandbox-lifecycle-logs`，其中包含：
+分析基于同目录的 [`acs-sandbox-lifecycle.md`](./acs-sandbox-lifecycle.md)，其中包含：
 - Phase 状态机与 Condition 转换
-- 各链路关键日志序列（创建/休眠/唤醒/删除/升级）
+- 各链路关键日志序列（创建/休眠/唤醒/删除/认领/原地更新）
 - 异常判断标准（时间阈值）
 
 ## 执行步骤
@@ -76,15 +76,15 @@ ali cs <cluster-id> shell "kubectl get pods -n <ns>"
 
 ```bash
 # 第一步：输出报告头（含 Round 总数）
-python3 ~/.claude/scripts/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round header
+python3 .qoder/skills/sandbox-diagnose/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round header
 
 # 第二步：逐 Round 输出（每次最多 3 个 Round）
-python3 ~/.claude/scripts/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round 1-3
-python3 ~/.claude/scripts/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round 4-6
+python3 .qoder/skills/sandbox-diagnose/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round 1-3
+python3 .qoder/skills/sandbox-diagnose/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round 4-6
 # ... 按 Round 总数继续
 
 # 最后：输出 Summary
-python3 ~/.claude/scripts/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round summary
+python3 .qoder/skills/sandbox-diagnose/sandbox-diagnose.py <cluster-id> <sandbox-name> --since <duration> --verbose --round summary
 ```
 
 脚本会并行查询 3 个数据源（每次调用都会查询，结果一致）：
@@ -115,9 +115,14 @@ python3 ~/.claude/scripts/sandbox-diagnose.py <cluster-id> <sandbox-name> --sinc
 | 创建 | ~17s | >30s | `"Sandbox phase started" phase=Pending` → status (phase=Running, Ready.Status=True) |
 | 休眠 | ~4s | >10s | `"Sandbox phase started" phase=Paused` → status (phase=Paused, SandboxPaused.Status=True) |
 | 唤醒 | ~15s | >30s | `"Sandbox phase started" phase=Resuming` → status (phase=Running, Ready.Status=True, SandboxResumed.Status=True) |
-| 删除 | <10s | >30s | `"Sandbox Delete started"` → `"Sandbox Delete finished"` |
+| 删除 | ~17s | >30s | `"Sandbox Delete started"` → `"remove sandbox finalizer success"`（含 VK 异步删除 Pod） |
+| Claim（无 InplaceUpdate） | <100ms | >5s | `"sandbox picked"` → `"Successfully claimed sandbox"` |
+| Claim（有 InplaceUpdate） | ~5-10s | >60s | `"sandbox picked"` → `"Successfully claimed sandbox"`（含 WaitReady，取决于镜像拉取速度） |
+| InplaceUpdate | ~5-10s | >30s | `InplaceUpdate=False/InplaceUpdating` → `InplaceUpdate=True/Succeeded` 或 `Failed` |
 
 注意：`resume_stage_mismatch` 是正常的唤醒分支路径，不计入异常。
+
+`incomplete` 状态: 诊断脚本将没有正常结束事件的轮次标记为 `incomplete`，表示该链路未完成。常见于 VK 侧异常导致控制器无限等待的场景（如 `ContainersResumed=False(UnknownError/IncorrectStatus)` 始终不变，控制器无超时机制）。详见 [acs-sandbox-lifecycle.md](./acs-sandbox-lifecycle.md) "唤醒失败/超时" 小节。
 
 ## 版本要求
 

@@ -38,7 +38,7 @@
   Cluster:    cdf93d612b1e5474db5fe6c97b0698c46 (Acs)
   Sandbox:    opencode-sandbox-test-frj47
   Duration:   24h
-  Threshold:  Create:30s Pause:10s Resume:30s Delete:30s
+  Threshold:  Create:30s Pause:10s Resume:30s Delete:30s Claim:60s InplaceUpdate:30s
   Events:     261 total (ctrl=170, pod_audit=58, sbx_audit=33)
   Controller: v0.5.16
   Mode:       verbose (all events in table format)
@@ -62,7 +62,7 @@
 
 ### 2. Round 详情
 
-每个 Round 代表一次完整的生命周期操作（创建/休眠/唤醒/删除）。
+每个 Round 代表一次完整的生命周期操作（创建/休眠/唤醒/删除/认领）。
 
 #### 标题格式
 
@@ -71,7 +71,7 @@
 ```
 
 - `Round 5` — 第 5 轮
-- `Resume` — 类型（Create / Pause / Resume / Delete）
+- `Resume` — 类型（Create / Pause / Resume / Delete / Claim）
 - `6s` — 耗时（完成的 round 为实际耗时，未完成的为已经过时间）
 - `OK` / `SLOW` / `incomplete` — 状态（详见下方 Status 说明）
 
@@ -206,7 +206,10 @@
 | 创建 | ~17s | >30s | `"Sandbox phase started" phase=Pending` → `Ready=True` |
 | 休眠 | ~4s | >10s | `"Sandbox phase started" phase=Paused` → `SandboxPaused=True` |
 | 唤醒 | ~15s | >30s | `"Sandbox phase started" phase=Resuming` → `SandboxResumed=True` |
-| 删除 | <10s | >30s | `"Sandbox Delete started"` → `remove sandbox finalizer success` |
+| 删除 | ~17s | >30s | `"Sandbox Delete started"` → `remove sandbox finalizer success` |
+| Claim（无 InplaceUpdate） | <100ms | >5s | `"sandbox picked"` → `"Successfully claimed sandbox"` |
+| Claim（有 InplaceUpdate） | ~5-10s | >60s | `"sandbox picked"` → `"Successfully claimed sandbox"`（含 WaitReady） |
+| InplaceUpdate | ~5-10s | >30s | `InplaceUpdate=False/InplaceUpdating` → `InplaceUpdate=True/Succeeded` 或 `Failed` |
 
 ---
 

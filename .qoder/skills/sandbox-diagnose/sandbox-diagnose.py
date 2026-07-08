@@ -5,7 +5,7 @@ Queries audit logs and controller logs for a single sandbox,
 builds a unified timeline grouped by lifecycle rounds,
 and detects anomalies based on time thresholds.
 
-Reference: docs/analysis/acs-sandbox-lifecycle.md
+Reference: acs-sandbox-lifecycle.md (same directory)
 """
 
 import argparse
@@ -65,21 +65,12 @@ def is_acs_cluster(cluster_id):
 
 
 def get_sls_project(cluster_id):
-    """Return the SLS project name for the cluster's region.
-
-    For ACS clusters, both audit and controller logs are in acs-meta-k8s-log-<region>.
-    For ACK clusters, use ali cs <id> sls/audit commands directly.
-    """
+    """Return the SLS project name for the cluster's region."""
     info = get_cluster_info(cluster_id)
     region = info.get("region", "cn-hangzhou")
+    if info["type"] == "ACS":
+        return f"meta-k8s-log-{region}"
     return f"acs-meta-k8s-log-{region}"
-
-
-def get_ctrl_logstore(cluster_id):
-    """Return the controller logstore name for the cluster type."""
-    if is_acs_cluster(cluster_id):
-        return "meta-container-stdout"
-    return "agent-sandbox-controller"
 
 # ── Event types ──────────────────────────────────────────────────────────
 
@@ -110,7 +101,23 @@ CSI_MOUNT_SUCCESS = "CSI_MOUNT_SUCCESS"
 CREATE_FAILED = "CREATE_FAILED"
 RECONCILE_START = "RECONCILE_START"
 CTRL_INIT = "CTRL_INIT"
+POD_NOT_RESUMED = "POD_NOT_RESUMED"
+INPLACE_UPDATE_STARTED = "INPLACE_UPDATE_STARTED"
+INPLACE_UPDATE_SUCCEEDED = "INPLACE_UPDATE_SUCCEEDED"
+INPLACE_UPDATE_FAILED = "INPLACE_UPDATE_FAILED"
+INPLACE_UPDATE_NOT_COMPLETED = "INPLACE_UPDATE_NOT_COMPLETED"
+IMAGE_MISMATCH = "IMAGE_MISMATCH"
+RECONCILE_END = "RECONCILE_END"
 CTRL_OTHER = "CTRL_OTHER"
+
+# Claim lifecycle events
+CLAIM_PICKED = "CLAIM_PICKED"
+CLAIM_LOCKING = "CLAIM_LOCKING"
+CLAIM_LOCKED = "CLAIM_LOCKED"
+CLAIM_WAIT_READY = "CLAIM_WAIT_READY"
+CLAIM_READY = "CLAIM_READY"
+CLAIM_SUCCESS = "CLAIM_SUCCESS"
+CLAIM_RESULT = "CLAIM_RESULT"
 
 # Audit log events
 AUDIT_POD_CREATE = "AUDIT_POD_CREATE"
@@ -151,6 +158,7 @@ EVENT_LABELS = {
     CREATE_FAILED: "create pod failed",
     RECONCILE_START: "reconcile started",
     CTRL_INIT: "patch hash/finalizer success",
+    POD_NOT_RESUMED: "pod not resumed yet, waiting",
     AUDIT_POD_CREATE: "Pod created",
     AUDIT_POD_DELETE: "Pod deleted",
     AUDIT_POD_PATCH: "Pod patched",
@@ -160,6 +168,19 @@ EVENT_LABELS = {
     AUDIT_SBX_UPDATE_SPEC: "Sandbox spec updated",
     AUDIT_SBX_UPDATE_STATUS: "Sandbox status updated",
     AUDIT_SBX_PATCH: "Sandbox patched",
+    INPLACE_UPDATE_STARTED: "InplaceUpdate started",
+    INPLACE_UPDATE_SUCCEEDED: "InplaceUpdate succeeded",
+    INPLACE_UPDATE_FAILED: "InplaceUpdate failed",
+    INPLACE_UPDATE_NOT_COMPLETED: "inplace update not completed yet",
+    IMAGE_MISMATCH: "init container image mismatch",
+    RECONCILE_END: "reconcile finished",
+    CLAIM_PICKED: "sandbox picked",
+    CLAIM_LOCKING: "locking sandbox via update",
+    CLAIM_LOCKED: "sandbox locked",
+    CLAIM_WAIT_READY: "should wait for sandbox ready",
+    CLAIM_READY: "sandbox is ready (claim)",
+    CLAIM_SUCCESS: "Successfully claimed sandbox",
+    CLAIM_RESULT: "try claim sandbox result",
 }
 
 # Lifecycle round types
@@ -168,12 +189,16 @@ ROUND_PAUSE = "Pause"
 ROUND_RESUME = "Resume"
 ROUND_DELETE = "Delete"
 ROUND_UPGRADE = "Upgrade"
+ROUND_INPLACE_UPDATE = "InplaceUpdate"
+ROUND_CLAIM = "Claim"
 
 DEFAULT_THRESHOLDS = {
     ROUND_CREATE: 30,
     ROUND_PAUSE: 10,
     ROUND_RESUME: 30,
     ROUND_DELETE: 30,
+    ROUND_CLAIM: 60,
+    ROUND_INPLACE_UPDATE: 30,
 }
 
 
@@ -263,18 +288,15 @@ def fmt_table(headers, rows, alignments=None):
 def run_audit_query(cluster_id, duration, query):
     """Run audit query and return raw output as a single string.
 
-    Audit logs are stored in the cluster's own SLS project.
-    For ACS clusters: acs-meta-k8s-log-cn-<region>
-    For ACK clusters: use ali cs <id> audit command.
+    For ACS clusters, queries meta-k8s-log SLS project directly
+    since ali cs audit uses the wrong project for ACS.
     """
     all_output = []
     page = 0
     while True:
         page += 1
         if is_acs_cluster(cluster_id):
-            info = get_cluster_info(cluster_id)
-            region = info.get("region", "cn-hangzhou")
-            project = f"acs-meta-k8s-log-{region}"
+            project = get_sls_project(cluster_id)
             full_query = f"__topic__: {cluster_id} and {query}"
             cmd = [
                 ALI_BIN, "sls", project, "audit-k8s-log",
@@ -373,10 +395,9 @@ def _refresh_sls_auth(cluster_id):
     meta_id = info.get("meta_cluster_id")
     if not meta_id:
         return False
-    logstore = get_ctrl_logstore(cluster_id)
     try:
         result = subprocess.run(
-            [ALI_BIN, "cs", meta_id, "sls", logstore,
+            [ALI_BIN, "cs", meta_id, "sls", "agent-sandbox-controller",
              "--page-size", "1", "--since", "1h", "*"],
             capture_output=True, text=True, timeout=30,
         )
@@ -388,7 +409,8 @@ def _refresh_sls_auth(cluster_id):
 def run_sls_query(cluster_id, duration, query):
     """Run controller SLS query with pagination.
 
-    For ACS clusters, queries acs-meta-k8s-log SLS project with meta-container-stdout logstore.
+    For ACS clusters, queries meta-k8s-log SLS project directly
+    since ali cs sls uses the wrong project for ACS.
     Auto-refreshes auth via meta cluster on first auth failure.
 
     Returns list of (sls_time, content) tuples where sls_time is the
@@ -403,10 +425,9 @@ def run_sls_query(cluster_id, duration, query):
         page += 1
         if is_acs_cluster(cluster_id):
             project = get_sls_project(cluster_id)
-            logstore = get_ctrl_logstore(cluster_id)
             full_query = f"_namespace_: {cluster_id} and {query}"
             cmd = [
-                ALI_BIN, "sls", project, logstore,
+                ALI_BIN, "sls", project, "agent-sandbox-controller",
                 "--page-size", str(PAGE_SIZE),
                 "--page", str(page),
                 "--since", duration,
@@ -454,7 +475,7 @@ def run_sls_query(cluster_id, duration, query):
                     f"  Continuing with audit-only data.\n",
                     file=sys.stderr,
                 )
-            return all_lines, _sls_image_name
+            return all_lines
 
         page_lines = []
         current_time = None
@@ -471,6 +492,29 @@ def run_sls_query(cluster_id, duration, query):
             break
 
     return all_lines, _sls_image_name
+
+
+def query_sandbox_phase(cluster_id, sandbox_name):
+    """Query sandbox CR's current phase via kubectl through ali cs shell.
+
+    Returns (phase, None) where phase is e.g. 'Resuming'.
+    Returns (None, None) if the query fails.
+    """
+    try:
+        result = subprocess.run(
+            [ALI_BIN, "cs", cluster_id, "shell",
+             f"kubectl get sandbox {sandbox_name} -n default -o jsonpath='{{.status.phase}}'"],
+            capture_output=True, text=True, timeout=30,
+        )
+        # ali cs shell appends "exit" to the output; search for known phase values
+        combined = result.stdout + result.stderr
+        for known in ("Resuming", "Creating", "Upgrading", "Running", "Available",
+                      "Paused", "Deleting", "Terminating", "Pending", "Failed"):
+            if known in combined:
+                return known, None
+    except Exception:
+        pass
+    return None, None
 
 
 # ── Controller log parsing ───────────────────────────────────────────────
@@ -512,6 +556,8 @@ def classify_message(msg):
         return REMOVE_PAUSE
     if "sandbox is pausing" in m:
         return PAUSING
+    if "pod not resumed yet" in m:
+        return POD_NOT_RESUMED
     if "post-resume initialization failed" in m or "post-upgrade initialization failed" in m:
         return POST_INIT_FAIL
     if "failed to run command" in m or "command failed" in m:
@@ -528,6 +574,34 @@ def classify_message(msg):
         return RECONCILE_START
     if "patch sandbox hash annotations and finalizer success" in m:
         return CTRL_INIT
+    # Claim lifecycle events
+    if "sandbox picked" in m:
+        return CLAIM_PICKED
+    if "locking existing sandbox" in m:
+        return CLAIM_LOCKING
+    if "sandbox locked" in m:
+        return CLAIM_LOCKED
+    if "should wait for sandbox ready" in m:
+        return CLAIM_WAIT_READY
+    if "successfully claimed sandbox" in m:
+        return CLAIM_SUCCESS
+    if "try claim sandbox result" in m:
+        return CLAIM_RESULT
+    if "inplace update pod success" in m:
+        return INPLACE_UPDATE_STARTED
+    if "inplace update pod failed" in m:
+        return INPLACE_UPDATE_FAILED
+    if "pod container image inplace update is not completed yet" in m:
+        return INPLACE_UPDATE_NOT_COMPLETED
+    if "pod resize resources are not applied yet" in m:
+        return INPLACE_UPDATE_NOT_COMPLETED
+    if "sandbox is ready" in m and "cost=" in m:
+        return CLAIM_READY
+    # Stuck reconcile patterns (controller waiting for external condition)
+    if "init container image mismatch" in m:
+        return IMAGE_MISMATCH
+    if "reconcile finished" in m:
+        return RECONCILE_END
     return CTRL_OTHER
 
 
@@ -633,7 +707,7 @@ def _extract_status_detail(line):
         if phase:
             details.append(f"phase={phase}")
 
-        for cond_type in ("Ready", "SandboxPaused", "SandboxResumed", "RuntimeInitialized"):
+        for cond_type in ("Ready", "SandboxPaused", "SandboxResumed", "RuntimeInitialized", "InplaceUpdate"):
             cond = _find_condition(status, cond_type)
             if cond:
                 s = cond.get("status", "?")
@@ -641,6 +715,10 @@ def _extract_status_detail(line):
                 label = f"{cond_type}={s}"
                 if reason:
                     label += f"/{reason}"
+                msg = cond.get("message", "")
+                if msg and cond_type == "InplaceUpdate":
+                    truncated = msg[:200] + "..." if len(msg) > 200 else msg
+                    label += f": {truncated}"
                 details.append(label)
 
         return ", ".join(details) if details else None
@@ -652,7 +730,7 @@ def _extract_status_detail(line):
             details.append(f"phase={phase}")
             break
 
-    for cond in ("Ready", "SandboxPaused", "SandboxResumed"):
+    for cond in ("Ready", "SandboxPaused", "SandboxResumed", "InplaceUpdate"):
         cm = re.search(
             rf'\\?"type\\?"\s*:\\?\s*\\?"{cond}\\?"[^}}]*\\?"status\\?"\s*:\\?\s*\\?"(\w+)\\?"', line
         )
@@ -660,6 +738,38 @@ def _extract_status_detail(line):
             details.append(f"{cond}={cm.group(1)}")
 
     return ", ".join(details) if details else None
+
+
+def _extract_pod_condition_from_ctrl(line):
+    """Extract Pod condition info (ContainersResumed/ContainersPaused) from controller log.
+
+    Controller logs use Go struct format:
+      resumedCondition="&PodCondition{Type:ContainersResumed,Status:False,...,Reason:Resuming,...}"
+    """
+    parts = []
+    for cond_key in ("resumedCondition", "pausedCondition"):
+        m = re.search(rf'{cond_key}="([^"]*)"', line)
+        if not m:
+            continue
+        raw = m.group(1)
+        ctype = ""
+        cstatus = ""
+        reason = ""
+        tm = re.search(r'Type:(\w+)', raw)
+        if tm:
+            ctype = tm.group(1)
+        sm = re.search(r'Status:(\w+)', raw)
+        if sm:
+            cstatus = sm.group(1)
+        rm = re.search(r'Reason:(\w+)', raw)
+        if rm:
+            reason = rm.group(1)
+        if ctype:
+            label = f"{ctype}={cstatus}"
+            if reason:
+                label += f"({reason})"
+            parts.append(label)
+    return ", ".join(parts) if parts else None
 
 
 def _extract_error_detail(line):
@@ -751,8 +861,88 @@ def parse_ctrl_line(line, sls_time=None):
             parts.append(f"totalCost={cost_total_m.group(1)}")
         detail = ", ".join(parts) if parts else "CSI mount"
 
+    if event_type == POD_NOT_RESUMED:
+        detail = _extract_pod_condition_from_ctrl(line)
+
     if event_type == CREATE_FAILED:
         detail = _extract_error_detail(line)
+
+    # Claim event detail extraction
+    if event_type == CLAIM_PICKED:
+        parts = []
+        sandbox_m = re.search(r'sandbox="([^"]+)"', line)
+        locktype_m = re.search(r'lockType="(\w+)"', line)
+        if sandbox_m:
+            parts.append(f"sandbox={sandbox_m.group(1)}")
+        if locktype_m:
+            parts.append(f"lockType={locktype_m.group(1)}")
+        detail = ", ".join(parts) if parts else None
+
+    if event_type == CLAIM_LOCKED:
+        cost_m = re.search(r'cost="([\d.]+\w*)"', line)
+        type_m = re.search(r'type="(\w+)"', line)
+        parts = []
+        if cost_m:
+            parts.append(f"cost={cost_m.group(1)}")
+        if type_m:
+            parts.append(f"type={type_m.group(1)}")
+        detail = ", ".join(parts) if parts else None
+
+    if event_type == INPLACE_UPDATE_STARTED:
+        revision_m = re.search(r'revision="(\w+)"', line)
+        resize_m = re.search(r'hasResizeBody="(\w+)"', line)
+        parts = []
+        if revision_m:
+            parts.append(f"revision={revision_m.group(1)}")
+        if resize_m:
+            parts.append(f"hasResizeBody={resize_m.group(1)}")
+        detail = ", ".join(parts) if parts else None
+
+    if event_type == CLAIM_READY:
+        cost_m = re.search(r'cost="([\d.]+\w*)"', line)
+        detail = f"cost={cost_m.group(1)}" if cost_m else None
+
+    if event_type == CLAIM_SUCCESS:
+        cost_m = re.search(r'totalCost="([\d.]+\w*)"', line)
+        lock_m = re.search(r'pickAndLock="([\d.]+\w*)"', line)
+        parts = []
+        if cost_m:
+            parts.append(f"totalCost={cost_m.group(1)}")
+        if lock_m:
+            parts.append(f"pickAndLock={lock_m.group(1)}")
+        detail = ", ".join(parts) if parts else None
+
+    if event_type == CLAIM_RESULT:
+        metrics_m = re.search(r'ClaimMetrics\{([^}]+)\}', line)
+        if metrics_m:
+            metrics_raw = metrics_m.group(1)
+            parts = []
+            for field in ("Total", "PickAndLock", "WaitReady", "InitRuntime", "CSIMount"):
+                fm = re.search(rf'{field}:\s*([\d.]+\w*)', metrics_raw)
+                if fm:
+                    parts.append(f"{field}={fm.group(1)}")
+            detail = ", ".join(parts) if parts else metrics_raw
+        else:
+            detail = None
+
+    if event_type == IMAGE_MISMATCH:
+        container_m = re.search(r'container="([^"]+)"', line)
+        spec_m = re.search(r'specImage="([^"]+)"', line)
+        status_m = re.search(r'statusImage="([^"]+)"', line)
+        parts = []
+        if container_m:
+            parts.append(f"container={container_m.group(1)}")
+        if spec_m:
+            short_spec = spec_m.group(1).split("/")[-1]
+            parts.append(f"spec={short_spec}")
+        if status_m:
+            short_status = status_m.group(1).split("/")[-1]
+            parts.append(f"status={short_status}")
+        detail = ", ".join(parts) if parts else None
+
+    if event_type == RECONCILE_END:
+        dur_m = re.search(r'durationMs=(\d+)', line)
+        detail = f"duration={dur_m.group(1)}ms" if dur_m else None
 
     return {
         "timestamp": ts,
@@ -846,6 +1036,31 @@ def _extract_pod_conditions(record):
     return ", ".join(conditions) if conditions else None
 
 
+def _extract_pause_mode(record):
+    """Extract ops.alibabacloud.com/pause-mode from Pod audit record annotations."""
+    for field in ("responseObject", "requestObject"):
+        raw = record.get(field)
+        if not raw:
+            continue
+        if isinstance(raw, str):
+            try:
+                obj = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                continue
+        else:
+            obj = raw
+        if not isinstance(obj, dict):
+            continue
+        annotations = obj.get("metadata", {})
+        if isinstance(annotations, dict):
+            annotations = annotations.get("annotations", {})
+        if isinstance(annotations, dict):
+            mode = annotations.get("ops.alibabacloud.com/pause-mode", "")
+            if mode:
+                return mode
+    return None
+
+
 def _extract_sbx_status(record):
     """Extract phase and conditions from Sandbox audit record."""
     details = []
@@ -874,12 +1089,16 @@ def _extract_sbx_status(record):
 
         for c in status.get("conditions", []):
             ctype = c.get("type", "")
-            if ctype in ("Ready", "SandboxPaused", "SandboxResumed"):
+            if ctype in ("Ready", "SandboxPaused", "SandboxResumed", "InplaceUpdate"):
                 cstatus = c.get("status", "?")
                 reason = c.get("reason", "")
                 label = f"{ctype}={cstatus}"
                 if reason:
                     label += f"({reason})"
+                msg = c.get("message", "")
+                if msg and ctype == "InplaceUpdate":
+                    truncated = msg[:200] + "..." if len(msg) > 200 else msg
+                    label += f": {truncated}"
                 details.append(label)
 
         if details:
@@ -928,10 +1147,12 @@ def parse_audit_record(record, resource_type):
         detail_parts.append(f"sub={subresource}")
 
     # Extract condition details
+    pause_mode = None
     if resource_type == "pods":
         cond_detail = _extract_pod_conditions(record)
         if cond_detail:
             detail_parts.append(cond_detail)
+        pause_mode = _extract_pause_mode(record)
     else:
         sbx_detail = _extract_sbx_status(record)
         if sbx_detail:
@@ -942,7 +1163,7 @@ def parse_audit_record(record, resource_type):
                 elif "SandboxPaused=True" in sbx_detail:
                     event_type = PAUSE_SUCCESS
 
-    return {
+    result = {
         "timestamp": ts,
         "source": "audit",
         "event_type": event_type,
@@ -950,6 +1171,9 @@ def parse_audit_record(record, resource_type):
         "detail": ", ".join(detail_parts),
         "raw": f"{verb} {resource_type}/{subresource} at {ts_str}",
     }
+    if pause_mode:
+        result["pause_mode"] = pause_mode
+    return result
 
 
 def _classify_audit_pod(verb, subresource=""):
@@ -1084,6 +1308,11 @@ def detect_rounds(timeline):
             current = _new_round(ROUND_DELETE, evt)
             continue
 
+        # ── CLAIM_PICKED: claim round starter ──
+        if et == CLAIM_PICKED and current is None:
+            current = _new_round(ROUND_CLAIM, evt)
+            continue
+
         # ── Accumulate into current round ──
         if current is not None:
             current["events"].append(evt)
@@ -1127,6 +1356,10 @@ def detect_rounds(timeline):
                 current["end"] = evt
                 rounds.append(current)
                 current = None
+            elif et == CLAIM_SUCCESS and current["type"] == ROUND_CLAIM:
+                current["end"] = evt
+                rounds.append(current)
+                current = None
             # ── New round preempts current ──
             elif et == PHASE_STARTED:
                 rounds.append(current)
@@ -1135,6 +1368,9 @@ def detect_rounds(timeline):
             elif et == DELETE_STARTED:
                 rounds.append(current)
                 current = _new_round(ROUND_DELETE, evt)
+            elif et == CLAIM_PICKED:
+                rounds.append(current)
+                current = _new_round(ROUND_CLAIM, evt)
             elif et == PATCH_PAUSE and current["type"] not in (ROUND_PAUSE,):
                 rounds.append(current)
                 current = _new_round(ROUND_PAUSE, evt)
@@ -1146,6 +1382,73 @@ def detect_rounds(timeline):
         rounds.append(current)
 
     return rounds
+
+
+HIBERNATE_DEEP_PAUSE_THRESHOLD = 900  # 15 minutes
+
+
+def _annotate_hibernate_rounds(rounds, timeline):
+    """Annotate Pause rounds with hibernate deep-pause status.
+
+    Hibernate pause has two stages:
+    1. Shallow pause: containers frozen, SandboxPaused=True(PauseSucceed) — round ends here
+    2. Deep pause: ~15min later VK reports PauseReleased, controller deletes Pod
+
+    This function checks if deep pause completed for each hibernate Pause round.
+    """
+    # Only controller-driven deletions count as deep pause evidence.
+    # RELEASE_DELETE = "pod is released, and delete it" (VK reported PauseReleased)
+    # Bare AUDIT_POD_DELETE / DELETE can be resume_stage_mismatch (resume path).
+    _DEEP_PAUSE_CTRL_EVENTS = (RELEASE_DELETE,)
+    # SandboxPaused transitioning to DeletePod reason in sandbox audit
+    _DEEP_PAUSE_SBX_MARKER = "SandboxPaused=True(DeletePod)"
+
+    for i, rnd in enumerate(rounds):
+        if rnd["type"] != ROUND_PAUSE:
+            continue
+
+        is_hibernate = any(evt.get("pause_mode") == "hibernate" for evt in rnd["events"])
+        rnd["is_hibernate"] = is_hibernate
+
+        if not is_hibernate:
+            continue
+
+        rnd_end_ts = rnd["end"]["timestamp"] if rnd["end"] and rnd["end"].get("timestamp") else None
+        if not rnd_end_ts:
+            continue
+
+        next_rnd_start_ts = None
+        for j in range(i + 1, len(rounds)):
+            nxt = rounds[j]
+            if nxt["start"] and nxt["start"].get("timestamp"):
+                next_rnd_start_ts = nxt["start"]["timestamp"]
+                break
+
+        deep_pause_ts = None
+        for evt in timeline:
+            if not evt["timestamp"] or evt["timestamp"] <= rnd_end_ts:
+                continue
+            if next_rnd_start_ts and evt["timestamp"] >= next_rnd_start_ts:
+                break
+            if evt["event_type"] in _DEEP_PAUSE_CTRL_EVENTS:
+                deep_pause_ts = evt["timestamp"]
+                break
+            if evt["event_type"] == PAUSE_SUCCESS and evt.get("detail") and _DEEP_PAUSE_SBX_MARKER in evt["detail"]:
+                deep_pause_ts = evt["timestamp"]
+                break
+
+        rnd["deep_pause_ts"] = deep_pause_ts
+        if deep_pause_ts:
+            rnd["deep_pause_delay"] = (deep_pause_ts - rnd_end_ts).total_seconds()
+        elif next_rnd_start_ts:
+            gap = (next_rnd_start_ts - rnd_end_ts).total_seconds()
+            if gap < HIBERNATE_DEEP_PAUSE_THRESHOLD:
+                rnd["deep_pause_preempted"] = True
+            else:
+                rnd["deep_pause_elapsed"] = gap
+        else:
+            now = datetime.now().astimezone()
+            rnd["deep_pause_elapsed"] = (now - rnd_end_ts).total_seconds()
 
 
 def compute_round_duration(rnd):
@@ -1265,11 +1568,35 @@ def analyze(cluster_id, sandbox_name, duration, threshold_sec):
             if evt["event_type"] != AUDIT_OTHER and evt["timestamp"]:
                 sbx_audit_events.append(evt)
 
+    # Query ACS instance ID from pod annotations (via audit logs or kubectl)
+    acs_instance_id = None
+    for rec_str in [pod_raw] if isinstance(pod_raw, str) else []:
+        for m in re.finditer(r'"alibabacloud\.com/instance-id"\s*:\s*"([^"]+)"', rec_str):
+            acs_instance_id = m.group(1)
+    if not acs_instance_id:
+        try:
+            result = subprocess.run(
+                [ALI_BIN, "cs", cluster_id, "shell",
+                 f"kubectl get pod {sandbox_name} -n default -o jsonpath='{{.metadata.annotations.alibabacloud\\.com/instance-id}}'"],
+                capture_output=True, text=True, timeout=30,
+            )
+            val = result.stdout.strip().rstrip("\n").split("\n")[-1].strip().strip("'")
+            if val and val != "" and not val.startswith("error") and not val.startswith("Error"):
+                acs_instance_id = val
+        except Exception:
+            pass
+
+    # Query sandbox CR current phase (for low-version fallback diagnosis)
+    sandbox_phase, sandbox_ready = query_sandbox_phase(cluster_id, sandbox_name)
+
     # Build timeline
     timeline = build_timeline(ctrl_events, pod_audit_events, sbx_audit_events)
 
     # Detect rounds
     rounds = detect_rounds(timeline)
+
+    # Annotate hibernate Pause rounds with deep-pause status
+    _annotate_hibernate_rounds(rounds, timeline)
 
     # Detect anomalies (per-type thresholds)
     anomalies = []
@@ -1317,12 +1644,30 @@ def analyze(cluster_id, sandbox_name, duration, threshold_sec):
                         "stuck_resume_mismatch": True,
                     })
 
+        if rnd["type"] == ROUND_PAUSE and rnd.get("is_hibernate"):
+            if not rnd.get("deep_pause_ts") and not rnd.get("deep_pause_preempted"):
+                elapsed = rnd.get("deep_pause_elapsed", 0)
+                if elapsed > HIBERNATE_DEEP_PAUSE_THRESHOLD:
+                    already_flagged = any(a["round_index"] == i for a in anomalies)
+                    if not already_flagged:
+                        anomalies.append({
+                            "round_index": i,
+                            "round_type": rnd["type"],
+                            "duration": dur if dur else None,
+                            "threshold": effective_threshold,
+                            "hibernate_incomplete": True,
+                            "hibernate_elapsed": elapsed,
+                        })
+
     return {
         "cluster_id": cluster_id,
         "sandbox_name": sandbox_name,
         "duration": duration,
         "threshold_seconds": threshold_sec,
         "controller_image": controller_image,
+        "acs_instance_id": acs_instance_id,
+        "sandbox_phase": sandbox_phase,
+        "sandbox_ready": sandbox_ready,
         "timeline_count": len(timeline),
         "timeline": timeline,
         "rounds": rounds,
@@ -1509,6 +1854,7 @@ def _milestone_events(events):
     deduped = []
     pausing_inserted = False
     last_pod_key_conds = None
+    last_ctrl_pod_cond = None
 
     for evt in events:
         et = evt["event_type"]
@@ -1524,6 +1870,12 @@ def _milestone_events(events):
         if evt["source"] == "ctrl":
             if et in (STATUS_UPDATE, RECONCILE_START):
                 continue
+            # Dedup POD_NOT_RESUMED by condition detail
+            if et == POD_NOT_RESUMED:
+                cur_detail = evt.get("detail", "")
+                if cur_detail == last_ctrl_pod_cond:
+                    continue
+                last_ctrl_pod_cond = cur_detail
             deduped.append(evt)
             continue
 
@@ -1654,9 +2006,9 @@ def _compact_event_text(evt):
 
 def _evt_marker(evt):
     """Return a visual marker for an event based on its type."""
-    if evt["event_type"] in (AVAILABLE, PAUSE_SUCCESS):
+    if evt["event_type"] in (AVAILABLE, PAUSE_SUCCESS, CLAIM_SUCCESS):
         return ">>>"
-    if evt["event_type"] in (ERROR, POST_INIT_FAIL, RESUME_MISMATCH, CREATE_FAILED, CSI_MOUNT_FAIL):
+    if evt["event_type"] in (ERROR, POST_INIT_FAIL, RESUME_MISMATCH, CREATE_FAILED, CSI_MOUNT_FAIL, INPLACE_UPDATE_FAILED, IMAGE_MISMATCH):
         return "!!!"
     return ""
 
@@ -1700,6 +2052,45 @@ def print_report(report, verbose=False):
 
     if not rounds:
         print("\nNo lifecycle rounds detected.")
+
+        # Stuck-reconcile diagnostic: detect repeated blocking conditions
+        # when no lifecycle rounds are found (e.g., image mismatch, pod not resumed)
+        image_mismatch_events = [e for e in report["timeline"] if e["event_type"] == IMAGE_MISMATCH]
+        if image_mismatch_events:
+            first = image_mismatch_events[0]
+            last = image_mismatch_events[-1]
+            count = len(image_mismatch_events)
+            detail = first.get("detail", "")
+            print(f"\n  [!] Stuck Reconcile Detected ({count} occurrences)")
+            print(f"      First: {short_ts(first['timestamp'])}")
+            print(f"      Last:  {short_ts(last['timestamp'])}")
+            if detail:
+                print(f"      Detail: {detail}")
+            # Use sandbox CR phase to give accurate diagnosis
+            sbx_phase = report.get('sandbox_phase')
+            if sbx_phase == 'Resuming':
+                print(f"      Root cause: init container image mismatch — resume operation is in")
+                print(f"      progress but stuck at the final consistency check.")
+                print(f"      The Pod is Running but cannot transition from Resuming → Running.")
+            elif sbx_phase == 'Creating':
+                print(f"      Root cause: init container image mismatch — create operation is in")
+                print(f"      progress but stuck at the image consistency check.")
+            elif sbx_phase == 'Upgrading':
+                print(f"      Root cause: init container image mismatch — upgrade operation is in")
+                print(f"      progress but stuck at the image consistency check.")
+            elif sbx_phase in ('Running', 'Available'):
+                print(f"      Root cause: init container image mismatch — sandbox is {sbx_phase}")
+                print(f"      but Pod init container image differs from spec (may need pod recreate).")
+            elif sbx_phase:
+                print(f"      Root cause: init container image mismatch — sandbox phase is")
+                print(f"      '{sbx_phase}', controller is waiting for image to converge.")
+            else:
+                print(f"      Root cause: init container image mismatch — controller is waiting")
+                print(f"      for image update but it never completes.")
+                print(f"      This may block a lifecycle operation in progress (e.g., resume).")
+                print(f"      Tip: check 'kubectl get sandbox {report['sandbox_name']} -o yaml'")
+                print(f"      for the current phase to confirm which operation is stuck.")
+
         if report["timeline"]:
             if verbose:
                 print("\n## Raw Timeline\n")
@@ -1730,19 +2121,26 @@ def print_report(report, verbose=False):
         return
 
     for i, rnd in enumerate(rounds):
-        _print_round(rnd, i, anomaly_indices, verbose)
+        _print_round(rnd, i, anomaly_indices, verbose, report["anomalies"])
 
     _print_summary(report)
 
 
-def _print_round(rnd, index, anomaly_indices, verbose):
+def _print_round(rnd, index, anomaly_indices, verbose, anomalies=None):
     """Print a single round's output."""
     dur, complete = compute_round_duration(rnd)
+    anomaly_entry = next((a for a in (anomalies or []) if a["round_index"] == index), None)
     is_anomaly = index in anomaly_indices
+    is_hibernate_only = is_anomaly and anomaly_entry and anomaly_entry.get("hibernate_incomplete") and not any(
+        a["round_index"] == index and not a.get("hibernate_incomplete") for a in (anomalies or []))
+
+    round_type_label = rnd["type"]
+    if rnd.get("is_hibernate"):
+        round_type_label = f"{rnd['type']} (hibernate)"
 
     status = ""
     if dur is not None:
-        if is_anomaly:
+        if is_anomaly and not is_hibernate_only:
             status = f" — {fmt_duration(dur)} SLOW"
         else:
             status = f" — {fmt_duration(dur)} OK"
@@ -1754,7 +2152,22 @@ def _print_round(rnd, index, anomaly_indices, verbose):
         else:
             status = f" — {elapsed_str} in progress"
 
-    print(f"\n## Round {index + 1}: {rnd['type']}{status}\n")
+    # Append hibernate deep-pause status
+    if rnd.get("is_hibernate"):
+        deep_ts = rnd.get("deep_pause_ts")
+        if deep_ts:
+            delay = rnd.get("deep_pause_delay", 0)
+            status += f" | deep pause +{fmt_duration(delay)}"
+        elif rnd.get("deep_pause_preempted"):
+            pass  # resumed before deep pause window, normal
+        else:
+            elapsed_deep = rnd.get("deep_pause_elapsed", 0)
+            if elapsed_deep > HIBERNATE_DEEP_PAUSE_THRESHOLD:
+                status += f" | ⚠ NO DEEP PAUSE ({fmt_duration(elapsed_deep)} elapsed)"
+            elif elapsed_deep > 0:
+                status += f" | deep pause pending ({fmt_duration(elapsed_deep)} elapsed)"
+
+    print(f"\n## Round {index + 1}: {round_type_label}{status}\n")
 
     if verbose:
         display_events = _milestone_events(rnd["events"])
@@ -1819,6 +2232,12 @@ def _print_header(report, verbose):
     cluster_type = cluster_info.get('scene') or cluster_info['type']
     print(f"  Cluster:   {report['cluster_id']} ({cluster_type})")
     print(f"  Sandbox:   {report['sandbox_name']}")
+    acs_id = report.get('acs_instance_id')
+    if acs_id:
+        print(f"  ACS ID:    {acs_id}")
+    sbx_phase = report.get('sandbox_phase')
+    if sbx_phase:
+        print(f"  Phase:     {sbx_phase}")
     print(f"  Duration:  {report['duration']}")
     ts = report['threshold_seconds']
     if ts is not None:
@@ -1864,6 +2283,12 @@ def _print_summary(report):
 
     print(f"\n{'=' * 80}")
     print(f"## Summary")
+    acs_id = report.get('acs_instance_id')
+    if acs_id:
+        print(f"  ACS ID: {acs_id}")
+    sbx_phase = report.get('sandbox_phase')
+    if sbx_phase:
+        print(f"  Phase:  {sbx_phase}")
     print(f"  Rounds: {len(rounds)}")
 
     round_types = defaultdict(int)
@@ -1886,11 +2311,17 @@ def _print_summary(report):
                 elapsed = compute_round_elapsed(rnd)
                 dur_str = fmt_duration(elapsed) if elapsed is not None else "?"
             is_anomaly = any(a["round_index"] == i for a in anomalies)
-            if complete:
+            anomaly_entry = next((a for a in anomalies if a["round_index"] == i), None)
+            if anomaly_entry and anomaly_entry.get("hibernate_incomplete"):
+                status = "NO DEEP PAUSE"
+            elif complete:
                 status = "SLOW" if is_anomaly else "OK"
             else:
                 status = "incomplete" if is_anomaly else "in progress"
-            rows.append((str(i + 1), time_str, rnd["type"], dur_str, status))
+            type_label = rnd["type"]
+            if rnd.get("is_hibernate"):
+                type_label = f"{rnd['type']} (hibernate)"
+            rows.append((str(i + 1), time_str, type_label, dur_str, status))
         print()
         print(fmt_table(headers, rows, ["r", "l", "l", "r", "l"]))
 
@@ -1901,13 +2332,19 @@ def _print_summary(report):
             if a.get("stuck_resume_mismatch"):
                 print(f"    Round {a['round_index'] + 1} ({a['round_type']}): "
                       f"stuck ResumeStageMismatch (controller did not recover)")
+            elif a.get("hibernate_incomplete"):
+                elapsed = a.get("hibernate_elapsed", 0)
+                print(f"    Round {a['round_index'] + 1} ({a['round_type']}): "
+                      f"hibernate deep pause not started after {fmt_duration(elapsed)}")
+                print(f"      Root cause: VK did not report ContainersPaused.Reason=PauseReleased, "
+                      f"Pod not deleted (expected ~15min after shallow pause)")
             else:
                 incomplete = " (incomplete)" if a.get("incomplete") else ""
                 print(f"    Round {a['round_index'] + 1} ({a['round_type']}): "
                       f"{fmt_duration(a['duration'])}{incomplete} "
                       f"(threshold: {a['threshold']}s)")
 
-            if a["round_type"] == ROUND_PAUSE:
+            if a["round_type"] == ROUND_PAUSE and not a.get("hibernate_incomplete"):
                 cond_tl = _extract_condition_timeline(rnd["events"])
                 paused_false = [c for c in cond_tl if "ContainersPaused=False" in c[1]]
                 paused_true = [c for c in cond_tl if "ContainersPaused=True" in c[1]]
@@ -1954,6 +2391,16 @@ def _print_summary(report):
                     for reason, image, count, container in waiting_reasons:
                         img_str = f" — {image}" if image else ""
                         print(f"      Root cause: {reason}{img_str} (x{count}, container={container})")
+
+            if a["round_type"] == ROUND_CLAIM:
+                has_wait_ready = any(e["event_type"] == CLAIM_WAIT_READY for e in rnd["events"])
+                has_success = rnd.get("end") is not None
+                if has_wait_ready and not has_success:
+                    print(f"      Root cause: claim stuck in WaitReady (InplaceUpdate not completed)")
+                elif has_wait_ready:
+                    print(f"      Root cause: InplaceUpdate WaitReady exceeded threshold")
+                else:
+                    print(f"      Root cause: claim did not complete in time")
     else:
         print(f"\n  Anomalies: 0")
 
@@ -1986,7 +2433,7 @@ def print_report_section(report, section, verbose=False):
     end = int(m.group(2)) if m.group(2) else start
 
     for i in range(start - 1, min(end, len(rounds))):
-        _print_round(rounds[i], i, anomaly_indices, verbose)
+        _print_round(rounds[i], i, anomaly_indices, verbose, report["anomalies"])
 
 
 def main():
@@ -2002,7 +2449,7 @@ def main():
     parser.add_argument(
         "--threshold", type=int, default=None,
         help="Override anomaly threshold for all round types "
-             "(default: per-type — Create:30s Pause:10s Resume:30s Delete:30s)"
+             "(default: per-type — Create:30s Pause:10s Resume:30s Delete:30s Claim:60s InplaceUpdate:30s)"
     )
     parser.add_argument(
         "--verbose", "-v", action="store_true",
