@@ -418,7 +418,14 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 
 		// Transition sandbox from Resuming to Running
 		newStatus.Phase = agentsv1alpha1.SandboxRunning
-
+		// 休眠/唤醒之后 IP 地址可能会变化，所以这里需要同步IP地址
+		newStatus.NodeName = pod.Spec.NodeName
+		newStatus.SandboxIp = pod.Status.PodIP
+		newStatus.PodInfo = agentsv1alpha1.PodInfo{
+			PodIP:    pod.Status.PodIP,
+			NodeName: pod.Spec.NodeName,
+			PodUID:   pod.UID,
+		}
 		// Delete all Checkpoint CRs after successful resume
 		r.checkpointControl.Cleanup(ctx, box)
 
