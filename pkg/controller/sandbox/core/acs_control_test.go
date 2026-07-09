@@ -1983,7 +1983,7 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 			},
 		},
 		{
-			name: "pod is running and ready, syncSandboxStatusFromPod and syncAcsInfoFromPod are removed",
+			name: "pod is running and ready, NodeName/SandboxIp/PodInfo synced but ACS annotations not synced",
 			args: EnsureFuncArgs{
 				Pod: &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
@@ -2044,22 +2044,22 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 					t.Errorf("Expected phase to be Running, got %v", status.Phase)
 				}
 
-				// syncSandboxStatusFromPod is removed, so NodeName/SandboxIp/PodInfo
-				// should NOT be synced from pod.
-				if status.NodeName != "" {
-					t.Errorf("NodeName should NOT be synced (syncSandboxStatusFromPod removed), got %s", status.NodeName)
+				// After pause/resume the pod may be rescheduled with a new IP, so
+				// NodeName/SandboxIp/PodInfo should be synced from pod.
+				if status.NodeName != "virtual-kubelet-cn-hongkong-c" {
+					t.Errorf("NodeName should be synced from pod, got %s", status.NodeName)
 				}
-				if status.SandboxIp != "" {
-					t.Errorf("SandboxIp should NOT be synced (syncSandboxStatusFromPod removed), got %s", status.SandboxIp)
+				if status.SandboxIp != "192.168.1.98" {
+					t.Errorf("SandboxIp should be synced from pod, got %s", status.SandboxIp)
 				}
-				if status.PodInfo.PodIP != "" {
-					t.Errorf("PodInfo.PodIP should NOT be synced (syncSandboxStatusFromPod removed), got %s", status.PodInfo.PodIP)
+				if status.PodInfo.PodIP != "192.168.1.98" {
+					t.Errorf("PodInfo.PodIP should be synced from pod, got %s", status.PodInfo.PodIP)
 				}
-				if status.PodInfo.NodeName != "" {
-					t.Errorf("PodInfo.NodeName should NOT be synced (syncSandboxStatusFromPod removed), got %s", status.PodInfo.NodeName)
+				if status.PodInfo.NodeName != "virtual-kubelet-cn-hongkong-c" {
+					t.Errorf("PodInfo.NodeName should be synced from pod, got %s", status.PodInfo.NodeName)
 				}
-				if string(status.PodInfo.PodUID) != "" {
-					t.Errorf("PodInfo.PodUID should NOT be synced (syncSandboxStatusFromPod removed), got %s", status.PodInfo.PodUID)
+				if string(status.PodInfo.PodUID) != "3c85db8a-d302-4b8b-a78c-851d2ad9d66f" {
+					t.Errorf("PodInfo.PodUID should be synced from pod, got %s", status.PodInfo.PodUID)
 				}
 
 				// syncAcsInfoFromPod is removed, so ACS resume annotations
