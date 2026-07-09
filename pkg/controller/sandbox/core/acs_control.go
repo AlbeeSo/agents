@@ -418,8 +418,6 @@ func (r *acsControl) EnsureSandboxResumed(ctx context.Context, args EnsureFuncAr
 
 		// Transition sandbox from Resuming to Running
 		newStatus.Phase = agentsv1alpha1.SandboxRunning
-		syncSandboxStatusFromPod(pod, newStatus)
-		syncAcsInfoFromPod(pod, newStatus)
 
 		// Delete all Checkpoint CRs after successful resume
 		r.checkpointControl.Cleanup(ctx, box)

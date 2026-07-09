@@ -1833,7 +1833,7 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 			},
 		},
 		{
-			name: "pod is running, should update sandbox status",
+			name: "pod is running, should transition to Running phase",
 			args: EnsureFuncArgs{
 				Pod: &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
@@ -1875,17 +1875,34 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 					t.Errorf("Expected phase to be Running, got %v", status.Phase)
 				}
 
-				// Check Ready condition is updated
+				// syncSandboxStatusFromPod is removed from ACS EnsureSandboxResumed,
+				// so Ready condition should NOT be updated from pod.
 				readyCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionReady))
-				if readyCond == nil {
-					t.Error("Ready condition should be set")
-				} else if readyCond.Status != metav1.ConditionTrue {
-					t.Errorf("Expected Ready condition to be True, got %v", readyCond.Status)
+				if readyCond != nil && readyCond.Status != metav1.ConditionFalse {
+					t.Errorf("Ready condition should remain False (syncSandboxStatusFromPod removed), got %v", readyCond.Status)
+				}
+
+				// SandboxResumed condition should be set to True
+				resumedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionResumed))
+				if resumedCond == nil {
+					t.Error("SandboxResumed condition should be set")
+				} else if resumedCond.Status != metav1.ConditionTrue {
+					t.Errorf("Expected SandboxResumed condition to be True, got %v", resumedCond.Status)
+				}
+
+				// RuntimeInitialized should be set to Pending for fresh re-init
+				runtimeInitCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.RuntimeInitialized))
+				if runtimeInitCond == nil {
+					t.Error("RuntimeInitialized condition should be set")
+				} else if runtimeInitCond.Status != metav1.ConditionFalse {
+					t.Errorf("Expected RuntimeInitialized condition to be False, got %v", runtimeInitCond.Status)
+				} else if runtimeInitCond.Reason != agentsv1alpha1.SandboxConditionRuntimeInitReasonPending {
+					t.Errorf("Expected RuntimeInitialized reason to be Pending, got %v", runtimeInitCond.Reason)
 				}
 			},
 		},
 		{
-			name: "pod is running and ready, no existing ready condition should create new one",
+			name: "pod is running and ready, no existing ready condition should not create one",
 			args: EnsureFuncArgs{
 				Pod: &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
@@ -1913,7 +1930,7 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 					},
 				},
 				NewStatus: &agentsv1alpha1.SandboxStatus{
-					// No Ready condition exists - this will trigger the code path on line 283-290
+					// No Ready condition exists
 				},
 			},
 			wantErr: false,
@@ -1922,25 +1939,18 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 					t.Errorf("Expected phase to be Running, got %v", status.Phase)
 				}
 
-				// Check Ready condition was created
+				// syncSandboxStatusFromPod is removed, so Ready condition should NOT be created
 				readyCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionReady))
-				if readyCond == nil {
-					t.Error("Ready condition should be created when it doesn't exist")
-					return
+				if readyCond != nil {
+					t.Error("Ready condition should NOT be created (syncSandboxStatusFromPod removed)")
 				}
 
-				// Verify the newly created condition has the correct properties
-				if readyCond.Type != string(agentsv1alpha1.SandboxConditionReady) {
-					t.Errorf("Expected Type to be SandboxConditionReady, got %v", readyCond.Type)
-				}
-
-				// The condition should be updated to True based on pod ready status
-				if readyCond.Status != metav1.ConditionTrue {
-					t.Errorf("Expected Status to be True, got %v", readyCond.Status)
-				}
-
-				if readyCond.Reason != agentsv1alpha1.SandboxReadyReasonPodReady {
-					t.Errorf("Expected Reason to be PodReady, got %v", readyCond.Reason)
+				// SandboxResumed condition should be set to True
+				resumedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionResumed))
+				if resumedCond == nil {
+					t.Error("SandboxResumed condition should be set")
+				} else if resumedCond.Status != metav1.ConditionTrue {
+					t.Errorf("Expected SandboxResumed condition to be True, got %v", resumedCond.Status)
 				}
 			},
 		},
@@ -1973,7 +1983,7 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 			},
 		},
 		{
-			name: "pod is running and ready, updateSandboxPodInfo should update podInfo",
+			name: "pod is running and ready, syncSandboxStatusFromPod and syncAcsInfoFromPod are removed",
 			args: EnsureFuncArgs{
 				Pod: &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
@@ -2034,34 +2044,44 @@ func TestAcsControl_EnsureSandboxResumed(t *testing.T) {
 					t.Errorf("Expected phase to be Running, got %v", status.Phase)
 				}
 
-				// updateSandboxPodInfo should have updated NodeName and SandboxIp
-				if status.NodeName != "virtual-kubelet-cn-hongkong-c" {
-					t.Errorf("Expected NodeName to be virtual-kubelet-cn-hongkong-c, got %s", status.NodeName)
+				// syncSandboxStatusFromPod is removed, so NodeName/SandboxIp/PodInfo
+				// should NOT be synced from pod.
+				if status.NodeName != "" {
+					t.Errorf("NodeName should NOT be synced (syncSandboxStatusFromPod removed), got %s", status.NodeName)
 				}
-				if status.SandboxIp != "192.168.1.98" {
-					t.Errorf("Expected SandboxIp to be 192.168.1.98, got %s", status.SandboxIp)
+				if status.SandboxIp != "" {
+					t.Errorf("SandboxIp should NOT be synced (syncSandboxStatusFromPod removed), got %s", status.SandboxIp)
+				}
+				if status.PodInfo.PodIP != "" {
+					t.Errorf("PodInfo.PodIP should NOT be synced (syncSandboxStatusFromPod removed), got %s", status.PodInfo.PodIP)
+				}
+				if status.PodInfo.NodeName != "" {
+					t.Errorf("PodInfo.NodeName should NOT be synced (syncSandboxStatusFromPod removed), got %s", status.PodInfo.NodeName)
+				}
+				if string(status.PodInfo.PodUID) != "" {
+					t.Errorf("PodInfo.PodUID should NOT be synced (syncSandboxStatusFromPod removed), got %s", status.PodInfo.PodUID)
 				}
 
-				// updateSandboxPodInfo should have updated PodInfo
-				if status.PodInfo.PodIP != "192.168.1.98" {
-					t.Errorf("Expected PodInfo.PodIP to be 192.168.1.98, got %s", status.PodInfo.PodIP)
-				}
-				if status.PodInfo.NodeName != "virtual-kubelet-cn-hongkong-c" {
-					t.Errorf("Expected PodInfo.NodeName to be virtual-kubelet-cn-hongkong-c, got %s", status.PodInfo.NodeName)
-				}
-				if string(status.PodInfo.PodUID) != "3c85db8a-d302-4b8b-a78c-851d2ad9d66f" {
-					t.Errorf("Expected PodInfo.PodUID to be 3c85db8a-d302-4b8b-a78c-851d2ad9d66f, got %s", status.PodInfo.PodUID)
+				// syncAcsInfoFromPod is removed, so ACS resume annotations
+				// should NOT be set in PodInfo.Annotations.
+				if status.PodInfo.Annotations != nil {
+					if v, ok := status.PodInfo.Annotations[utils.PodAnnotationRecoverFromInstanceID]; ok {
+						t.Errorf("recover-from-instance-id should NOT be set (syncAcsInfoFromPod removed), got %s", v)
+					}
+					if v, ok := status.PodInfo.Annotations[utils.PodAnnotationSourcePodUID]; ok {
+						t.Errorf("source-pod-uid should NOT be set (syncAcsInfoFromPod removed), got %s", v)
+					}
+					if v, ok := status.PodInfo.Annotations[utils.PodAnnotationPodRecreating]; ok {
+						t.Errorf("recreating annotation should NOT be set (syncAcsInfoFromPod removed), got %s", v)
+					}
 				}
 
-				// updateSandboxPodInfo should have set the resume annotations
-				if status.PodInfo.Annotations[utils.PodAnnotationRecoverFromInstanceID] != "acs-j6c00987hcyv45lqc402" {
-					t.Errorf("Expected recover-from-instance-id to be acs-j6c00987hcyv45lqc402, got %s", status.PodInfo.Annotations[utils.PodAnnotationRecoverFromInstanceID])
-				}
-				if status.PodInfo.Annotations[utils.PodAnnotationSourcePodUID] != "3c85db8a-d302-4b8b-a78c-851d2ad9d66f" {
-					t.Errorf("Expected source-pod-uid to be 3c85db8a-d302-4b8b-a78c-851d2ad9d66f, got %s", status.PodInfo.Annotations[utils.PodAnnotationSourcePodUID])
-				}
-				if status.PodInfo.Annotations[utils.PodAnnotationPodRecreating] != utils.True {
-					t.Errorf("Expected recreating annotation to be true")
+				// SandboxResumed condition should still be set to True
+				resumedCond := utils.GetSandboxCondition(status, string(agentsv1alpha1.SandboxConditionResumed))
+				if resumedCond == nil {
+					t.Error("SandboxResumed condition should be set")
+				} else if resumedCond.Status != metav1.ConditionTrue {
+					t.Errorf("Expected SandboxResumed condition to be True, got %v", resumedCond.Status)
 				}
 			},
 		},
