@@ -79,7 +79,7 @@ func TestLazySecureProvider_Resolve(t *testing.T) {
 				// without contacting any HTTP endpoint. We avoid asserting concrete
 				// types from the community baseline to keep this test free of any
 				// pkg/identity private-symbol coupling.
-				resp, err := resolved.IssueToken(context.Background(), nil, nil)
+				resp, err := resolved.IssueToken(context.Background(), nil)
 				require.NoError(t, err)
 				require.NotNil(t, resp)
 				_, parseErr := uuid.Parse(resp.AccessToken)
@@ -133,7 +133,7 @@ func TestLazySecureProvider_IssueToken_DelegatesToResolved(t *testing.T) {
 	}()
 
 	p := newLazySecureProvider()
-	resp, err := p.IssueToken(context.Background(), nil, nil)
+	resp, err := p.IssueToken(context.Background(), nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, resp)

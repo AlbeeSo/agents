@@ -105,7 +105,7 @@ type failingProvider struct {
 	reason string
 }
 
-func (f *failingProvider) IssueToken(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *agentsv1alpha1.SandboxClaim) (*identity.TokenResponse, error) {
+func (f *failingProvider) IssueToken(_ context.Context, _ *agentsv1alpha1.Sandbox) (*identity.TokenResponse, error) {
 	return nil, fmt.Errorf("enterprise identity provider unavailable: %s", f.reason)
 }
 
@@ -627,10 +627,8 @@ func buildAgentTokenRequest(sbx *agentsv1alpha1.Sandbox) identity.TokenRequest {
 }
 
 // IssueToken assembles the atomic TokenRequest from the sandbox object and
-// delegates to the wrapped low-level TokenProvider. The claim parameter is part
-// of the high-level IdentityProvider contract but the enterprise HTTPS transport
-// does not need it, so it is not forwarded.
-func (s *secureIdentityProvider) IssueToken(ctx context.Context, sbx *agentsv1alpha1.Sandbox, _ *agentsv1alpha1.SandboxClaim) (*identity.TokenResponse, error) {
+// delegates to the wrapped low-level TokenProvider.
+func (s *secureIdentityProvider) IssueToken(ctx context.Context, sbx *agentsv1alpha1.Sandbox) (*identity.TokenResponse, error) {
 	return s.tokenProvider.IssueToken(ctx, buildAgentTokenRequest(sbx))
 }
 

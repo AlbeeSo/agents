@@ -374,7 +374,7 @@ func TestBuildSecureProvider(t *testing.T) {
 
 func TestFailingProvider_IssueToken(t *testing.T) {
 	fp := &failingProvider{reason: "endpoint not configured"}
-	resp, err := fp.IssueToken(context.Background(), nil, nil)
+	resp, err := fp.IssueToken(context.Background(), nil)
 	assert.Nil(t, resp)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "enterprise identity provider unavailable")
@@ -844,7 +844,7 @@ func TestSecureIdentityProvider_IssueToken(t *testing.T) {
 	}
 	sp := newSecureIdentityProvider(mockTP)
 
-	resp, err := sp.IssueToken(context.Background(), nil, nil)
+	resp, err := sp.IssueToken(context.Background(), nil)
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.Equal(t, "secure-token", resp.AccessToken)
@@ -856,7 +856,7 @@ func TestSecureIdentityProvider_IssueToken_Error(t *testing.T) {
 	}
 	sp := newSecureIdentityProvider(mockTP)
 
-	_, err := sp.IssueToken(context.Background(), nil, nil)
+	_, err := sp.IssueToken(context.Background(), nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "upstream failed")
 }
