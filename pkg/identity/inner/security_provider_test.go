@@ -730,6 +730,111 @@ func TestIdentityProviderTokenProvider_IssueToken(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// buildAgentTokenRequest
+// ---------------------------------------------------------------------------
+
+func TestBuildAgentTokenRequest(t *testing.T) {
+	const prefix = identity.SecurityMetadataPrefix
+	tests := []struct {
+		name             string
+		sbx              *agentsv1alpha1.Sandbox
+		expectNilSandbox bool
+		expectSandbox    *identity.SandboxInfo
+		// expectMetadata nil means req.Metadata must be nil; a non-nil map
+		// (including an empty one) means req.Metadata must deep-equal it.
+		expectMetadata map[string]string
+	}{
+		{
+			name:             "nil sandbox yields bare Agent request",
+			sbx:              nil,
+			expectNilSandbox: true,
+			expectMetadata:   nil,
+		},
+		{
+			name: "sandbox without annotations yields empty non-nil metadata",
+			sbx: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{Name: "sbx-1", Namespace: "ns-1", UID: "uid-1"},
+			},
+			expectSandbox: &identity.SandboxInfo{
+				PodName:      "sbx-1",
+				PodNamespace: "ns-1",
+				SandboxID:    "ns-1/sbx-1/uid-1",
+				SandboxName:  "sbx-1",
+				SandboxUID:   "uid-1",
+			},
+			expectMetadata: map[string]string{},
+		},
+		{
+			name: "only security-prefixed annotations are kept",
+			sbx: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "sbx-2",
+					Namespace: "ns-2",
+					UID:       "uid-2",
+					Annotations: map[string]string{
+						prefix + "team":            "payments",
+						prefix + "env":             "prod",
+						"other.kruise.io/ignored": "nope",
+						"random":                  "value",
+					},
+				},
+			},
+			expectSandbox: &identity.SandboxInfo{
+				PodName:      "sbx-2",
+				PodNamespace: "ns-2",
+				SandboxID:    "ns-2/sbx-2/uid-2",
+				SandboxName:  "sbx-2",
+				SandboxUID:   "uid-2",
+			},
+			expectMetadata: map[string]string{
+				prefix + "team": "payments",
+				prefix + "env":  "prod",
+			},
+		},
+		{
+			name: "non-security annotations only yields empty metadata",
+			sbx: &agentsv1alpha1.Sandbox{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "sbx-3",
+					Namespace:   "ns-3",
+					UID:         "uid-3",
+					Annotations: map[string]string{"foo": "bar"},
+				},
+			},
+			expectSandbox: &identity.SandboxInfo{
+				PodName:      "sbx-3",
+				PodNamespace: "ns-3",
+				SandboxID:    "ns-3/sbx-3/uid-3",
+				SandboxName:  "sbx-3",
+				SandboxUID:   "uid-3",
+			},
+			expectMetadata: map[string]string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := buildAgentTokenRequest(tt.sbx)
+
+			assert.Equal(t, identity.TokenTypeAgent, req.TokenType)
+
+			if tt.expectNilSandbox {
+				assert.Nil(t, req.Sandbox)
+			} else {
+				require.NotNil(t, req.Sandbox)
+				assert.Equal(t, tt.expectSandbox, req.Sandbox)
+			}
+
+			if tt.expectMetadata == nil {
+				assert.Nil(t, req.Metadata)
+			} else {
+				assert.Equal(t, tt.expectMetadata, req.Metadata)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
 // secureIdentityProvider
 // ---------------------------------------------------------------------------
 
