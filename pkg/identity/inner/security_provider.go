@@ -290,6 +290,12 @@ type identityProviderClient struct {
 	endpoint   string
 	authToken  string
 	httpClient *http.Client
+
+	// tokenFunc, when non-nil, resolves the Bearer token freshly on every request.
+	// It is used by the sandbox-manager credential source to read an auto-rotated
+	// projected ServiceAccount token from file per request. When nil the static
+	// authToken (controller's mounted-file deployment) is used instead.
+	tokenFunc func() (string, error)
 }
 
 // IdentityProviderOptions captures the runtime configuration of the enterprise identity
@@ -317,6 +323,25 @@ type IdentityProviderOptions struct {
 	// KeyFile is the path to the PEM-encoded client private key for mTLS authentication.
 	// Must be paired with CertFile.
 	KeyFile string
+
+	// CAData holds PEM-encoded CA certificate bytes. When non-empty it takes
+	// precedence over CAFile. The sandbox-manager credential source populates it
+	// with material fetched from a Kubernetes Secret, while the controller keeps
+	// using CAFile from a mounted volume.
+	CAData []byte
+
+	// CertData holds PEM-encoded client certificate bytes for mTLS. When paired with
+	// KeyData it takes precedence over CertFile/KeyFile.
+	CertData []byte
+
+	// KeyData holds PEM-encoded client private key bytes for mTLS. Must be paired
+	// with CertData.
+	KeyData []byte
+
+	// TokenFunc, when non-nil, resolves the Bearer token on every request instead of
+	// using the static AuthToken. It supports short-lived, auto-rotated tokens read
+	// from a projected ServiceAccount token file.
+	TokenFunc func() (string, error)
 
 	// InsecureSkipVerify disables TLS certificate verification. It is intended for
 	// development and testing environments only and must never be enabled in production.
@@ -385,6 +410,7 @@ func newIdentityProviderClient(opts IdentityProviderOptions) (*identityProviderC
 	return &identityProviderClient{
 		endpoint:  opts.Endpoint,
 		authToken: opts.AuthToken,
+		tokenFunc: opts.TokenFunc,
 		httpClient: &http.Client{
 			Timeout:   timeout,
 			Transport: transport,
@@ -400,15 +426,23 @@ func buildTLSConfig(opts IdentityProviderOptions) (*tls.Config, error) {
 		InsecureSkipVerify: opts.InsecureSkipVerify, //nolint:gosec // configurable for dev/test environments
 	}
 
-	// Load custom CA certificate
-	if opts.CAFile != "" {
+	// Load custom CA certificate. In-memory CAData (fetched from a Kubernetes Secret
+	// by the sandbox-manager credential source) takes precedence over the CAFile path
+	// used by the controller's volume-mounted deployment.
+	caPEM := opts.CAData
+	caSource := "in-memory"
+	if len(caPEM) == 0 && opts.CAFile != "" {
 		caCert, err := os.ReadFile(opts.CAFile)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read CA file %s: %w", opts.CAFile, err)
 		}
+		caPEM = caCert
+		caSource = opts.CAFile
+	}
+	if len(caPEM) > 0 {
 		caPool := x509.NewCertPool()
-		if !caPool.AppendCertsFromPEM(caCert) {
-			return nil, fmt.Errorf("failed to parse CA certificate from %s", opts.CAFile)
+		if !caPool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("failed to parse CA certificate from %s", caSource)
 		}
 		tlsConfig.RootCAs = caPool
 	}
@@ -423,16 +457,29 @@ func buildTLSConfig(opts IdentityProviderOptions) (*tls.Config, error) {
 	// while the operator believes mTLS is enabled — that mode of failure typically
 	// only manifests later as opaque TLS handshake errors from the upstream identity
 	// provider, which are very hard to diagnose.
+	//
+	// In-memory CertData/KeyData (Secret-backed sandbox-manager) take precedence over
+	// the CertFile/KeyFile paths (volume-mounted controller). Both halves of a pair
+	// must be present together, otherwise the asymmetric configuration is treated as a
+	// mis-configuration and mTLS is skipped with a warning.
+	hasCertData := len(opts.CertData) > 0 && len(opts.KeyData) > 0
+	hasCertFile := opts.CertFile != "" && opts.KeyFile != ""
 	switch {
-	case opts.CertFile != "" && opts.KeyFile != "":
+	case hasCertData:
+		cert, err := tls.X509KeyPair(opts.CertData, opts.KeyData)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load client certificate (in-memory): %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{cert}
+	case hasCertFile:
 		cert, err := tls.LoadX509KeyPair(opts.CertFile, opts.KeyFile)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load client certificate (%s, %s): %w", opts.CertFile, opts.KeyFile, err)
 		}
 		tlsConfig.Certificates = []tls.Certificate{cert}
-	case opts.CertFile != "" || opts.KeyFile != "":
-		klog.Warningf("identity provider mTLS partially configured, client certificate will NOT be loaded: certFile=%q, keyFile=%q (both must be set together)",
-			opts.CertFile, opts.KeyFile)
+	case len(opts.CertData) > 0 || len(opts.KeyData) > 0 || opts.CertFile != "" || opts.KeyFile != "":
+		klog.Warningf("identity provider mTLS partially configured, client certificate will NOT be loaded: certFile=%q, keyFile=%q, certData=%dB, keyData=%dB (cert and key must be set together)",
+			opts.CertFile, opts.KeyFile, len(opts.CertData), len(opts.KeyData))
 	}
 
 	return tlsConfig, nil
@@ -477,8 +524,16 @@ func (c *identityProviderClient) Invoke(ctx context.Context, actionName string, 
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Api-Action-Name", actionName)
-	if c.authToken != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.authToken)
+	token := c.authToken
+	if c.tokenFunc != nil {
+		resolved, tokenErr := c.tokenFunc()
+		if tokenErr != nil {
+			return fmt.Errorf("failed to resolve identity provider auth token for %s: %w", actionName, tokenErr)
+		}
+		token = resolved
+	}
+	if token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+token)
 	}
 
 	logger.V(5).Info("calling identity provider")
