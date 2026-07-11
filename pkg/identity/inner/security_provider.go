@@ -105,7 +105,7 @@ type failingProvider struct {
 	reason string
 }
 
-func (f *failingProvider) IssueToken(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *agentsv1alpha1.SandboxClaim, _ identity.TokenRequest) (*identity.TokenResponse, error) {
+func (f *failingProvider) IssueToken(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *agentsv1alpha1.SandboxClaim) (*identity.TokenResponse, error) {
 	return nil, fmt.Errorf("enterprise identity provider unavailable: %s", f.reason)
 }
 
@@ -549,13 +549,34 @@ func newSecureIdentityProvider(tokenProvider TokenProvider) identity.IdentityPro
 	return &secureIdentityProvider{tokenProvider: tokenProvider}
 }
 
-// IssueToken delegates to the wrapped low-level TokenProvider. The sbx and claim
-// parameters carry sandbox metadata for the high-level IdentityProvider contract;
-// the enterprise HTTPS transport only needs the TokenRequest, so they are not
-// forwarded here. Implementations that require sandbox metadata should read it
-// from the request payload rather than the transport layer.
-func (s *secureIdentityProvider) IssueToken(ctx context.Context, _ *agentsv1alpha1.Sandbox, _ *agentsv1alpha1.SandboxClaim, req identity.TokenRequest) (*identity.TokenResponse, error) {
-	return s.tokenProvider.IssueToken(ctx, req)
+// buildAgentTokenRequest assembles the enterprise TokenRequest from the sandbox
+// object. Since IdentityProvider.IssueToken no longer receives a pre-built
+// TokenRequest, the enterprise provider owns request composition: it derives the
+// SandboxInfo projection and security metadata directly from sbx (annotations
+// prefixed with identity.SecurityMetadataPrefix). A nil sbx yields a bare Agent
+// request so principal/refresh paths that omit the workload object do not panic.
+func buildAgentTokenRequest(sbx *agentsv1alpha1.Sandbox) identity.TokenRequest {
+	req := identity.TokenRequest{TokenType: identity.TokenTypeAgent}
+	if sbx == nil {
+		return req
+	}
+	req.Sandbox = &identity.SandboxInfo{
+		PodName:      sbx.Name,
+		PodNamespace: sbx.Namespace,
+		SandboxID:    fmt.Sprintf("%s/%s/%s", sbx.Namespace, sbx.Name, sbx.UID),
+		SandboxName:  sbx.Name,
+		SandboxUID:   string(sbx.UID),
+	}
+	req.Metadata = identity.ExtractSecurityMetadata(sbx)
+	return req
+}
+
+// IssueToken assembles the atomic TokenRequest from the sandbox object and
+// delegates to the wrapped low-level TokenProvider. The claim parameter is part
+// of the high-level IdentityProvider contract but the enterprise HTTPS transport
+// does not need it, so it is not forwarded.
+func (s *secureIdentityProvider) IssueToken(ctx context.Context, sbx *agentsv1alpha1.Sandbox, _ *agentsv1alpha1.SandboxClaim) (*identity.TokenResponse, error) {
+	return s.tokenProvider.IssueToken(ctx, buildAgentTokenRequest(sbx))
 }
 
 // GetProxyCABundle calls the enterprise identity provider service to fetch the

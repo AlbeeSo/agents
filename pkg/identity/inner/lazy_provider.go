@@ -87,8 +87,8 @@ func (l *lazySecureProvider) resolve() identity.IdentityProvider {
 
 // IssueToken delegates to the resolved provider, triggering lazy resolution on
 // the first invocation.
-func (l *lazySecureProvider) IssueToken(ctx context.Context, sbx *agentsv1alpha1.Sandbox, claim *agentsv1alpha1.SandboxClaim, req identity.TokenRequest) (*identity.TokenResponse, error) {
-	return l.resolve().IssueToken(ctx, sbx, claim, req)
+func (l *lazySecureProvider) IssueToken(ctx context.Context, sbx *agentsv1alpha1.Sandbox, claim *agentsv1alpha1.SandboxClaim) (*identity.TokenResponse, error) {
+	return l.resolve().IssueToken(ctx, sbx, claim)
 }
 
 // PropagateSecurityToken delegates to the resolved provider, triggering lazy
