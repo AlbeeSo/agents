@@ -105,7 +105,7 @@ type failingProvider struct {
 	reason string
 }
 
-func (f *failingProvider) IssueToken(_ context.Context, _ identity.TokenRequest) (*identity.TokenResponse, error) {
+func (f *failingProvider) IssueToken(_ context.Context, _ *agentsv1alpha1.Sandbox, _ *agentsv1alpha1.SandboxClaim, _ identity.TokenRequest) (*identity.TokenResponse, error) {
 	return nil, fmt.Errorf("enterprise identity provider unavailable: %s", f.reason)
 }
 
@@ -330,7 +330,7 @@ type IdentityProviderOptions struct {
 // caller. Fallback to the community UUID provider is applied uniformly at the
 // registration layer (identity.RegisterProvider), so the package keeps a single,
 // well-defined fallback boundary.
-func NewIdentityProviderTokenProvider(opts IdentityProviderOptions) (identity.TokenProvider, error) {
+func NewIdentityProviderTokenProvider(opts IdentityProviderOptions) (TokenProvider, error) {
 	client, err := newIdentityProviderClient(opts)
 	if err != nil {
 		return nil, err
@@ -513,6 +513,20 @@ func (c *identityProviderClient) Invoke(ctx context.Context, actionName string, 
 	return nil
 }
 
+// TokenProvider is the inner package's low-level interface for issuing sandbox
+// access tokens over the enterprise identity provider transport. It previously
+// lived in the public identity package as identity.TokenProvider, which was
+// removed when token issuance was merged into the high-level
+// identity.IdentityProvider (gaining sbx/claim parameters). The enterprise inner
+// package keeps this narrower abstraction so secureIdentityProvider can wrap
+// either the HTTPS-based identityProviderTokenProvider or a test mock, while only
+// the high-level IdentityProvider is exposed to external callers.
+type TokenProvider interface {
+	// IssueToken generates an access token for the given token request.
+	// The context can carry deadlines and cancellation signals.
+	IssueToken(ctx context.Context, req identity.TokenRequest) (*identity.TokenResponse, error)
+}
+
 // secureIdentityProvider is the enterprise IdentityProvider implementation. It wraps a
 // TokenProvider (typically the HTTPS-based identityProviderTokenProvider) and dispatches
 // post-token side effects through the inner subpackage's own propagator registry,
@@ -525,17 +539,22 @@ func (c *identityProviderClient) Invoke(ctx context.Context, actionName string, 
 // runs after this provider has been installed by config.go's init, their handlers will
 // still be observed at runtime.
 type secureIdentityProvider struct {
-	tokenProvider identity.TokenProvider
+	tokenProvider TokenProvider
 }
 
 // newSecureIdentityProvider creates an enterprise IdentityProvider that delegates token
 // issuance to the given TokenProvider and dispatches every registered propagator after a
 // successful issuance.
-func newSecureIdentityProvider(tokenProvider identity.TokenProvider) identity.IdentityProvider {
+func newSecureIdentityProvider(tokenProvider TokenProvider) identity.IdentityProvider {
 	return &secureIdentityProvider{tokenProvider: tokenProvider}
 }
 
-func (s *secureIdentityProvider) IssueToken(ctx context.Context, req identity.TokenRequest) (*identity.TokenResponse, error) {
+// IssueToken delegates to the wrapped low-level TokenProvider. The sbx and claim
+// parameters carry sandbox metadata for the high-level IdentityProvider contract;
+// the enterprise HTTPS transport only needs the TokenRequest, so they are not
+// forwarded here. Implementations that require sandbox metadata should read it
+// from the request payload rather than the transport layer.
+func (s *secureIdentityProvider) IssueToken(ctx context.Context, _ *agentsv1alpha1.Sandbox, _ *agentsv1alpha1.SandboxClaim, req identity.TokenRequest) (*identity.TokenResponse, error) {
 	return s.tokenProvider.IssueToken(ctx, req)
 }
 
