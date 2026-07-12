@@ -59,8 +59,8 @@ func RegisterPropagator(p SecurityTokenPropagator) {
 
 // DefaultSecurityTokenFilePath is the parent directory inside the sandbox runtime under
 // which the agent security token file is materialized. Per-sandbox files are named after
-// an MD5 digest of "<namespace>-<name>-<uid>" so collisions across sandboxes are
-// effectively impossible.
+// an MD5 digest of "<namespace>-<name>" so collisions across sandboxes are
+// effectively impossible while keeping the path stable across sandbox recreations.
 const DefaultSecurityTokenFilePath = "/var/opt/sandbox/agent-token/"
 
 // init registers WriteSecurityTokenToRuntime as the enterprise propagator that
@@ -71,7 +71,7 @@ func init() {
 
 // WriteSecurityTokenToRuntime persists the issued security token onto the sandbox
 // runtime as a JSON file at DefaultSecurityTokenFilePath/<hash>.token, where <hash> is
-// the MD5 digest of "<namespace>-<name>-<uid>".
+// the MD5 digest of "<namespace>-<name>".
 //
 // It is wired as a propagator via init() and is invoked synchronously during the claim
 // flow right after the enterprise identity provider issues a token. The file write goes
@@ -106,7 +106,7 @@ func WriteSecurityTokenToRuntime(ctx context.Context, sbx *agentsv1alpha1.Sandbo
 		return nil
 	}
 
-	identStr := fmt.Sprintf("%s-%s-%s", sbx.Namespace, sbx.Name, sbx.UID)
+	identStr := fmt.Sprintf("%s-%s", sbx.Namespace, sbx.Name)
 	hash := fmt.Sprintf("%x", md5.Sum([]byte(identStr))) //nolint:gosec // identifier-only, not a security boundary
 	filePath := fmt.Sprintf("%s%s.token", DefaultSecurityTokenFilePath, hash)
 

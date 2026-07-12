@@ -57,7 +57,7 @@ func newSandboxWithRuntimeURL(runtimeURL string) *agentsv1alpha1.Sandbox {
 // expectedTokenFilePath replicates the production path-naming logic so the test asserts
 // the exact file path the propagator must produce for a given sandbox identity.
 func expectedTokenFilePath(sbx *agentsv1alpha1.Sandbox) string {
-	identStr := fmt.Sprintf("%s-%s-%s", sbx.Namespace, sbx.Name, sbx.UID)
+	identStr := fmt.Sprintf("%s-%s", sbx.Namespace, sbx.Name)
 	hash := fmt.Sprintf("%x", md5.Sum([]byte(identStr))) //nolint:gosec
 	return fmt.Sprintf("%s%s.token", DefaultSecurityTokenFilePath, hash)
 }
