@@ -1,4 +1,4 @@
-FROM golang:1.25-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 # Install dependencies
 RUN apk update && \
@@ -12,11 +12,11 @@ RUN mkdir -p -m 0600 ~/.ssh && ssh-keyscan gitlab.alibaba-inc.com >> ~/.ssh/know
 
 WORKDIR /go/src
 
-RUN --mount=type=ssh git clone git@gitlab.alibaba-inc.com:serverlessinfra/infra-envd.git -b 2025.33-opt
+RUN --mount=type=ssh git clone git@gitlab.alibaba-inc.com:serverlessinfra/infra-envd.git -b 2026.22-opt-v1
 RUN cd infra-envd/packages/envd && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -a -o bin/envd
 ARG CACHE_BUSTER=1
 RUN rm -rf e2b-validation
-RUN --mount=type=ssh git clone git@gitlab.alibaba-inc.com:qiuyuanhui.qyh/e2b-validation.git -b acs.v0.3
+RUN --mount=type=ssh git clone git@gitlab.alibaba-inc.com:qiuyuanhui.qyh/e2b-validation.git -b acs.v0.4
 RUN cd e2b-validation/cmd_v2 && git log && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o sandbox-runtime-storage main.go
 
 # Use distroless as minimal base image to package the manager binary
