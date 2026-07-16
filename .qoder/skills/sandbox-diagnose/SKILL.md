@@ -125,6 +125,24 @@ python3 .qoder/skills/sandbox-diagnose/sandbox-diagnose.py <cluster-id> <sandbox
 
 `incomplete` 状态: 诊断脚本将没有正常结束事件的轮次标记为 `incomplete`，表示该链路未完成。常见于 VK 侧异常导致控制器无限等待的场景（如 `ContainersResumed=False(UnknownError/IncorrectStatus)` 始终不变，控制器无超时机制）。详见 [acs-sandbox-lifecycle.md](./acs-sandbox-lifecycle.md) "唤醒失败/超时" 小节。
 
+### 审计日志验证要求
+
+**禁止猜测根因。** 在分析问题根因时，必须通过审计日志（audit log）获取客观证据，不能基于日志片段或推测得出结论。
+
+常见场景：
+- **判断谁触发了 pause/resume**：必须查询 Sandbox CR 审计日志，查看 `requestObject` 中的 `spec.paused` 字段变更记录，以及 `userAgent` 和 `user` 字段确定操作来源。不能仅凭 SLS 日志推测是 "控制器自动触发" 还是 "外部 API 调用"。
+- **判断 condition 异常的原因**：如 `lastTransitionTime=null` 导致 status 更新失败（422），必须通过审计日志确认实际的 PATCH/UPDATE 请求内容，不能猜测是 VK 还是 eci-agent 的问题。
+- **`omitempty` 字段注意事项**：`Spec.Paused` 字段带 `omitempty`，设为 `false`（resume）时 JSON 中会省略该字段。不能仅通过搜索 `"paused"` 关键字来检索 resume 操作，需要结合时间线对照分析。
+
+审计日志查询命令：
+```bash
+# 查询 Sandbox CR 的 spec 变更（非 status）
+ali cs <cluster-id> audit --since 6h --page-size 200 '<sandbox-name> and sandboxes' | grep -v '/status'
+
+# 查询特定字段变更
+ali cs <cluster-id> audit --since 6h --page-size 200 '<sandbox-name> and "paused"'
+```
+
 ## 版本要求
 
 脚本自动从 SLS 日志的 `_image_name_` 字段检测 controller 版本并在 Header 中显示。
