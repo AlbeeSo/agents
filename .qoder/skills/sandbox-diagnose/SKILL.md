@@ -67,6 +67,7 @@ ali cs <cluster-id> shell "kubectl get pods -n <ns>"
 - Phase 状态机与 Condition 转换
 - 各链路关键日志序列（创建/休眠/唤醒/删除/认领/原地更新/重建升级）
 - 异常判断标准（时间阈值）
+- VK 与 eci-agent 的 Pod PATCH 职责分工（审计日志视角，含 Condition/字段管理权限矩阵）
 
 ## 执行步骤
 

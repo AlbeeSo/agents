@@ -880,3 +880,140 @@ InplaceUpdate 完成标志: `InplaceUpdate.Status=True` 且 `Ready.Status=True`
 - 删除: VK 未处理底层实例删除、Finalizer 更新失败
 - Claim: 乐观锁冲突重试、等待 InplaceUpdate 完成超时、CSI 挂载超时（NAS/CSI driver 不可用）
 - InplaceUpdate: QoS class 不兼容、VK 不支持 resize、kubelet resize infeasible/deferred、ACS 拒绝 resource 变更
+
+## 九、VK 与 eci-agent 的 Pod PATCH 职责分工
+
+> 基于审计日志（audit log）实际数据分析，集群 `cc9e9bf5a623f41639b2d56ac3693a101`，sandbox `testzhengji6`。
+
+ACS 链路中，Pod status 由两个独立组件分别 PATCH：**VK (Virtual Kubelet)** 和 **eci-agent**。两者职责不同、认证方式不同、操作的字段也不同。
+
+#### 直连链路 vs 非直连链路
+
+| | 直连链路 (eci-agent) | 非直连链路 (VK) |
+|--|----------------------|------------------|
+| **链路类型** | ECI 实例内部 → APIServer（直连） | 元集群（管控面）→ APIServer（非直连） |
+| **核心职责** | **容器状态上报**：Ready、ContainersReady、PodReadyToStartContainers、Initialized、ContainerHasSufficientDisk、containerStatuses、phase、hostIP/podIP/startTime | **ECI 实例生命周期管理**：ContainerInstanceCreated、PodScheduled、ContainersPaused、ContainersResumed、binding、metadata annotations |
+| **一致性** | 职责在创建/唤醒/容器退出中**一致**——始终负责上报容器运行状态（Ready=True, ContainersReady=True, phase=Running, containerStatuses 等） | 职责随操作类型变化（创建=实例创建+binding，休眠=ContainersPaused 生命周期，唤醒=ContainersResumed 创建+实例恢复） |
+| **唤醒时行为** | 与创建时相同：一次性上报所有容器状态（Ready=True, ContainersReady=True, PodReadyToStartContainers, containerStatuses, phase=Running），只是多了一个 ContainersResumed=True 的更新 | 负责创建 ContainersResumed condition、删除 ContainersPaused、设置 metadata（instance-id, recover-from-instance-id 等） |
+
+> **关键认知**: eci-agent（直连链路）在创建和唤醒中负责**相同**的字段集合——Ready、ContainersReady、PodReadyToStartContainers、containerStatuses、phase=Running。区别仅在于唤醒时额外更新 `ContainersResumed=True`。VK（非直连链路）负责的是 ECI 实例层面的 lifecycle condition，与容器内部状态无关。
+
+### 认证与调用方式
+
+| 属性 | VK (Virtual Kubelet) | eci-agent |
+|------|---------------------|----------|
+| userAgent | `virtual-kubelet/v2.18.0-...` | `eci-agent` |
+| 认证身份 | `kubernetes-admin`（集群管理员凭证） | `system:pod:<namespace>:<pod-name>`（Pod ServiceAccount） |
+| 操作方式 | 按 Pod **名称**操作（URI 不含 UID） | 按 Pod **名称**操作（URI 不含 UID） |
+| PATCH 范围 | metadata + status + binding + delete | **仅 status** subresource |
+| 运行位置 | 元集群（管控面） | ECI 实例内部（数据面） |
+
+> **关键差异**: eci-agent 运行在 ECI 实例内部，通过 Pod ServiceAccount 认证，按 Pod 名称 PATCH status。当 Pod 被重建（如深休眠唤醒、重建升级）时，新 Pod 名称相同但 UID 不同，eci-agent 的 watch 会收到新 Pod 的 ADD 事件，从而继续 PATCH 新 Pod 的 status。
+
+### 各操作的 PATCH 字段分工
+
+#### 1. 创建流程 (Pending → Running)
+
+**VK PATCH 序列**（6 次操作）:
+
+| 序号 | 操作 | 类型 | 关键字段 |
+|------|------|------|---------|
+| 1 | patch metadata | META | `alibabacloud.com/client-token` annotation |
+| 2 | patch metadata (JSON Patch) | META | `alibabacloud.com/compute-class`、`alibabacloud.com/compute-qos` labels；`alibabacloud.com/pod-ephemeral-storage`、`alibabacloud.com/pod-use-spec` annotations |
+| 3 | patch status | STATUS | `ContainerInstanceCreated=False(Creating, "The container instance is creating.")` — 新增 condition |
+| 4 | patch metadata | META | `ProviderCreate=done`、`alibabacloud.com/instance-id`、`alibabacloud.com/applied-pod-hash`、`alibabacloud.com/request-id`、`kubernetes.io/pod-stream-port`、`network.alibabacloud.com/*`、`spec.tolerations` |
+| 5 | update status (full Pod) + create binding | STATUS + META | phase=Pending→（binding 到 `virtual-kubelet-cn-*` 节点）；`ContainerInstanceCreated=True` |
+| 6 | patch status + patch metadata | STATUS + META | `PodScheduled=True`；`alibabacloud.com/cpu-vendors`、`alibabacloud.com/platform-version`、`alibabacloud.com/schedule-result=finished`、`alibabacloud.com/user-id`、`network.alibabacloud.com/allocated-eni-id`、`topology.kubernetes.io/region`、`topology.kubernetes.io/zone` |
+
+**eci-agent PATCH 序列**（2 次操作）:
+
+| 序号 | 操作 | 关键字段 |
+|------|------|---------|
+| 1 | patch status（容器创建中） | `PodReadyToStartContainers=False`、`Initialized=True`、`Ready=False(ContainersNotReady)`、`ContainersReady=False(ContainersNotReady)`、`ContainerHasSufficientDisk=True`；`containerStatuses`: state.waiting(ContainerCreating)；`hostIP`、`podIP`、`startTime` |
+| 2 | patch status（容器运行中） | `PodReadyToStartContainers=True`、`Ready=True`、`ContainersReady=True`；`containerStatuses`: state.running(startedAt)、imageID、containerID、allocatedResources；`phase=Running` |
+
+#### 2. 休眠流程 (Running → Paused)
+
+**控制器先 PATCH metadata**: `ops.alibabacloud.com/sandbox-pause=true`、`ops.alibabacloud.com/pause-mode=hibernate`
+
+| 序号 | 操作者 | 操作 | 关键字段 |
+|------|--------|------|---------|
+| 1 | VK | patch status | `ContainersPaused=False(Pausing, "Pausing")` — 新增 condition |
+| 2 | eci-agent | patch status | `Ready=False(ContainersPaused, "All containers in pod have been paused")` |
+| 3 | VK | patch status | `ContainersPaused` — 清除 message/reason（隐式 True） |
+| 4 | VK | patch status | `ContainersPaused=True(PauseReleased)` — pause 释放 |
+
+> 注:
+> - VK（非直连链路）独占管理 `ContainersPaused` condition 的完整生命周期。
+> - eci-agent（直连链路）仅将 `Ready` 设为 False 以反映容器已暂停。`ContainersReady` 等其他容器 condition 在 pause 期间保持不变（容器仍存在，只是冻结）。
+> - 对比唤醒流程：eci-agent 在唤醒时一次性恢复所有容器 condition（Ready=True, ContainersReady=True, PodReadyToStartContainers=True, phase=Running），与其在创建流程中的职责完全一致。
+
+#### 3. 唤醒流程 (Paused → Resuming → Running)
+
+深休眠唤醒会创建新 Pod（新 UID），通过 `ops.alibabacloud.com/recover-from-instance-id` 和 `ops.alibabacloud.com/source-pod-uid` 关联旧实例。
+
+| 序号 | 操作者 | 操作 | 关键字段 |
+|------|--------|------|---------|
+| 1 | VK | patch status | `ContainersResumed=False(Resuming, "Resuming")` — 新增 condition；`$patch: delete ContainersPaused` — 删除旧 pause condition |
+| 2 | VK | patch metadata | `ProviderCreate=done`、`alibabacloud.com/instance-id`、`alibabacloud.com/recover-from-instance-id`、`ops.alibabacloud.com/source-pod-uid`、`topology.kubernetes.io/*` |
+| 3 | VK | patch status | `ContainersResumed` — 清除 message/reason（隐式 True） |
+| 4 | eci-agent | patch status（容器已恢复） | `PodReadyToStartContainers=False`、`Initialized=True`、`Ready=True`、`ContainersReady=True`、`ContainersResumed=True(ContainersResumed)`（**lastTransitionTime=null**）、`PodScheduled=True`、`ContainerHasSufficientDisk=True`；`containerStatuses`: state.running；`phase=Running`、`podIP`、`podIPs` |
+| 5 | eci-agent | patch status（lastTransitionTime 补全） | `PodReadyToStartContainers`、`Initialized`、`Ready`、`ContainersReady` 的 lastTransitionTime；`startTime` |
+| 6 | eci-agent | patch status（Ready 完整） | `PodReadyToStartContainers=True`；`hostIP`、`hostIPs` |
+
+> 注:
+> - VK 创建 `ContainersResumed` condition 并设置初始状态（False/Resuming），eci-agent 后续更新其 status/reason 为 True/ContainersResumed。
+> - eci-agent 在 resume 时设置的 `ContainersResumed` 的 `lastTransitionTime=null`，这是一个已知特征（非 bug），后续 eci-agent 会通过 PATCH 补全 lastTransitionTime。
+> - 唤醒后 eci-agent 一次性设置所有容器相关 conditions（Ready=True, ContainersReady=True），与创建流程不同（创建时分两步：先 ContainerCreating 再 Running）。
+
+#### 4. 删除流程 (Terminating)
+
+| 序号 | 操作者 | 操作 | 关键字段 |
+|------|--------|------|---------|
+| 1 | manager (controller) | patch metadata | `ops.alibabacloud.com/reserve-instance=true` — 保留实例信息 |
+| 2 | manager (controller) | delete pod | `DeleteOptions` |
+| 3 | VK | delete pod | `DeleteOptions` with `gracePeriodSeconds=0` |
+
+> 注: eci-agent 不参与删除操作。VK 收到 Pod delete 后释放底层 ECI 实例。
+
+#### 5. 容器退出 (PodCompleted)
+
+当容器自然退出时（非主动删除），eci-agent 上报终态:
+
+| 序号 | 操作者 | 操作 | 关键字段 |
+|------|--------|------|---------|
+| 1 | eci-agent | patch status | `PodReadyToStartContainers=False`、`Initialized=True(PodCompleted)`、`Ready=False(PodCompleted)`、`ContainersReady=False(PodCompleted)`；`containerStatuses`: state.terminated(exitCode=0, reason=Completed, startedAt, finishedAt)；`phase=Succeeded` |
+
+### Condition 管理权限矩阵
+
+| Condition | VK 创建 | VK 更新 | eci-agent 创建 | eci-agent 更新 |
+|-----------|---------|---------|---------------|---------------|
+| `ContainerInstanceCreated` | ✅ | ✅ | ❌ | ❌ |
+| `PodScheduled` | ✅ | ✅ | ❌ | ✅（lastTransitionTime） |
+| `ContainersPaused` | ✅ | ✅ | ❌ | ❌ |
+| `ContainersResumed` | ✅ | ✅ | ❌ | ✅（status/reason/lastTransitionTime） |
+| `PodReadyToStartContainers` | ❌ | ❌ | ✅ | ✅ |
+| `Initialized` | ❌ | ❌ | ✅ | ✅ |
+| `Ready` | ❌ | ❌ | ✅ | ✅ |
+| `ContainersReady` | ❌ | ❌ | ✅ | ✅ |
+| `ContainerHasSufficientDisk` | ❌ | ❌ | ✅ | ✅ |
+
+### Status 字段管理权限矩阵
+
+| 字段 | VK | eci-agent | controller (manager) |
+|------|-----|-----------|---------------------|
+| `phase` | ❌（通过 binding UPDATE 间接设置） | ✅（Running/Succeeded） | ❌ |
+| `containerStatuses` | ❌ | ✅（state/imageID/containerID/restartCount） | ❌ |
+| `hostIP`/`hostIPs` | ❌ | ✅ | ❌ |
+| `podIP`/`podIPs` | ❌ | ✅ | ❌ |
+| `startTime` | ❌ | ✅ | ❌ |
+| `conditions` | ✅（ECI 实例相关） | ✅（容器相关） | ❌ |
+| `qosClass` | ✅（通过 binding UPDATE） | ❌ | ❌ |
+
+### 诊断意义
+
+1. **判断 Pod status 异常来源**: 通过审计日志 `userAgent` 区分是直连链路（eci-agent）还是非直连链路（VK）设置的 condition。例如 `Ready=False(PodCompleted)` 一定是 eci-agent（直连）设置的（容器退出），而 `ContainersResumed=False(Resuming)` 是 VK（非直连）设置的（等待 PLM resume）。
+2. **直连链路一致性检查**: eci-agent 在创建和唤醒中负责**相同**的字段集合（Ready、ContainersReady、PodReadyToStartContainers、containerStatuses、phase=Running）。如果唤醒后 eci-agent 缺少这些字段的上报（例如只有 ContainersResumed=True 但缺少 Ready=True/phase=Running），说明直连链路异常——可能是 ECI 实例内部 eci-agent 未正常启动或容器恢复失败。
+3. **eci-agent 按 Pod 名称操作**: 深休眠唤醒和重建升级会创建新 Pod（同名不同 UID），eci-agent 的 watch 会接收新 Pod 事件并 PATCH 新 Pod 的 status。如果旧 ECI 实例的 eci-agent 仍然运行，它可能错误地 PATCH 新 Pod 的 status（因为按名称操作）。
+4. **`lastTransitionTime=null`**: eci-agent 在 resume 时设置的 `ContainersResumed` condition 的 `lastTransitionTime` 为 null，这是因为 eci-agent 从 VK 创建的 condition 继承了空的 lastTransitionTime。后续 eci-agent 会通过 PATCH 补全此字段。如果 lastTransitionTime 始终为 null，可能导致控制器 status 更新失败（422 错误）。
+5. **VK 不设置 `phase`**: Pod 的 `phase` 字段由 eci-agent 设置（Running/Succeeded），VK 仅通过 binding UPDATE 间接影响 phase。如果 eci-agent 未运行（ECI 实例异常），Pod phase 可能停留在 Pending。

@@ -1028,7 +1028,8 @@ def _extract_pod_conditions(record):
             if not isinstance(c, dict):
                 continue
             ctype = c.get("type", "")
-            if ctype in ("ContainersPaused", "ContainersResumed", "Ready", "PodScheduled"):
+            if ctype in ("ContainersPaused", "ContainersResumed", "Ready", "PodScheduled",
+                         "ContainersReady", "PodReadyToStartContainers", "ContainerInstanceCreated"):
                 cstatus = c.get("status", "?")
                 reason = c.get("reason", "")
                 label = f"{ctype}={cstatus}"
@@ -1243,7 +1244,9 @@ def _short_agent(ua, username=""):
         return "sandbox-mgr"
     if "kubectl" in combined:
         return "kubectl"
-    if "eci-agent" in combined or "virtual-kubelet" in combined:
+    if "eci-agent" in combined:
+        return "eci-agent"
+    if "virtual-kubelet" in combined:
         return "vk"
     if ua:
         parts = ua.split("/")
