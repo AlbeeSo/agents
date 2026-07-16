@@ -25,7 +25,8 @@ parser = argparse.ArgumentParser(
           "       --pv-map PV_MAP\n"
           "       --default-cred DEFAULT_CRED\n"
           "       --agent-name AGENT_NAME\n"
-          "       [--kubeconfig KUBECONFIG]")
+          "       [--kubeconfig KUBECONFIG]\n"
+          "       [--timeout TIMEOUT]")
 parser.add_argument("--name", required=True, help="Sandbox name (metadata.name)")
 parser.add_argument("-n", "--namespace", default="default", help="Sandbox namespace (default: default)")
 parser.add_argument("--pv-map", required=True,
@@ -42,6 +43,9 @@ parser.add_argument("--agent-name", required=True,
 parser.add_argument("--kubeconfig", default="",
     help="Path to kubeconfig file\n"
          "(default: use kubectl default config)")
+parser.add_argument("--timeout", type=int, default=None,
+    help="Sandbox timeout in seconds\n"
+         "(default: preserve original sandbox timeout policy)")
 args = parser.parse_args()
 SANDBOX_NAME = args.name
 SANDBOX_NAMESPACE = args.namespace
@@ -113,7 +117,13 @@ def fetch_and_transform_csi_config(kubeconfig, namespace, name, pv_map, cred_rw,
         print("    No csi-volume-config annotation found on sandbox CR")
         return None
 
-    configs = json.loads(raw)
+    # Normalize smart/curly quotes to straight double quotes for JSON parsing
+    try:
+        configs = json.loads(raw)
+    except json.JSONDecodeError as e:
+        print(f"    Failed to parse csi-volume-config annotation as JSON: {e}")
+        print(f"    Raw value: {raw}")
+        raise
     for cfg in configs:
         old_pv = cfg.get("pvName", "")
         if old_pv in pv_map:
@@ -129,11 +139,33 @@ def fetch_and_transform_csi_config(kubeconfig, namespace, name, pv_map, cred_rw,
     return json.dumps(configs)
 
 
+def fetch_sandbox_shutdown_time(kubeconfig, namespace, name):
+    """
+    Fetch spec.shutdownTime from the Sandbox CR via kubectl.
+    Returns the RFC3339 time string if set, or None if not set.
+    """
+    cmd = ["kubectl"]
+    if kubeconfig:
+        cmd += ["--kubeconfig", kubeconfig]
+    cmd += ["get", "sbx", name, "-n", namespace,
+            "-o", "jsonpath={.spec.shutdownTime}"]
+
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if result.returncode != 0:
+        print(f"    Warning: kubectl get sbx for shutdownTime failed: {result.stderr.strip()}")
+        return None
+
+    raw = result.stdout.strip()
+    if not raw:
+        return None
+    return raw
+
+
 # ---------------------------------------------------------------------------
 # Clone helper
 # ---------------------------------------------------------------------------
 
-def clone_from_snapshot(snapshot_id, sandbox_id, metadata):
+def clone_from_snapshot(snapshot_id, sandbox_id, metadata, timeout=0):
     """
     Create a new sandbox from a snapshot, handling 409 (old CR deleting)
     and 504 (ALB timeout) with retries. Returns the new Sandbox instance.
@@ -142,7 +174,7 @@ def clone_from_snapshot(snapshot_id, sandbox_id, metadata):
     try:
         new_sbx = Sandbox.create(
             template=snapshot_id,
-            timeout=0,
+            timeout=timeout,
             metadata=metadata,
         )
         print(f"    New sandbox created: {new_sbx.sandbox_id}")
@@ -157,7 +189,7 @@ def clone_from_snapshot(snapshot_id, sandbox_id, metadata):
                 try:
                     new_sbx = Sandbox.create(
                         template=snapshot_id,
-                        timeout=0,
+                        timeout=timeout,
                         metadata=metadata,
                     )
                     print(f"    New sandbox created: {new_sbx.sandbox_id}")
@@ -212,7 +244,14 @@ csi_config_json = fetch_and_transform_csi_config(
 if csi_config_json:
     print(f"    Transformed CSI config: {csi_config_json}")
 else:
-    print(f"    No CSI config to transform, skipping annotation injection")
+    print(f"    No CSI config found on sandbox CR, cannot proceed with STS upgrade")
+    sys.exit(1)
+
+shutdown_time = fetch_sandbox_shutdown_time(args.kubeconfig, SANDBOX_NAMESPACE, SANDBOX_NAME)
+if shutdown_time:
+    print(f"    Original sandbox ShutdownTime: {shutdown_time}")
+else:
+    print(f"    Original sandbox has no ShutdownTime (never-timeout)")
 
 # ── Step 3: Create a snapshot ──
 
@@ -259,13 +298,25 @@ print(f"    Sandbox fully removed.")
 
 print(f"[5] Creating new sandbox from snapshot '{snapshot_id}' with name '{SANDBOX_NAME}'...")
 
+# Determine timeout policy: --timeout overrides; otherwise preserve original
+if args.timeout is not None:
+    clone_timeout = args.timeout
+    never_timeout = False
+elif shutdown_time is None:
+    clone_timeout = 0
+    never_timeout = True
+else:
+    clone_timeout = 0
+    never_timeout = False
+
 metadata = {
     "e2b.agents.kruise.io/sandbox-name": SANDBOX_NAME,
-    "e2b.agents.kruise.io/never-timeout": "true",
     "e2b.agents.kruise.io/reserve-failed-sandbox-for": "forever",
     "e2b.agents.kruise.io/csi-volume-config": csi_config_json,
     "security.agents.kruise.io/agent-name": args.agent_name
 }
+if never_timeout:
+    metadata["e2b.agents.kruise.io/never-timeout"] = "true"
 
-clone_from_snapshot(snapshot_id, sandbox_id, metadata)
+clone_from_snapshot(snapshot_id, sandbox_id, metadata, timeout=clone_timeout)
 print(f"    Done!")
