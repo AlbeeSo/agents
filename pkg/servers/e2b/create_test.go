@@ -372,6 +372,29 @@ func TestCreateSandboxWithClaim_CSIMount(t *testing.T) {
 			expectCSIMount:     true,
 			expectedMountCount: 2,
 		},
+		{
+			name: "csi mount with kmsKeyId attribute for KMS server-side encryption",
+			request: models.NewSandboxRequest{
+				TemplateID: "test-template",
+				Extensions: models.NewSandboxRequestExtension{
+					CSIMount: models.CSIMountExtension{
+						MountConfigs: []v1alpha1.CSIMountConfig{
+							{
+								PvName:    "pv-oss-kms",
+								MountPath: "/data-encrypted",
+								SubPath:   "user-kms-data",
+								Attributes: map[string]string{
+									"credentialProviderName": "oss-rw",
+									"kmsKeyId":              "cmk-12345",
+								},
+							},
+						},
+					},
+				},
+			},
+			expectCSIMount:     true,
+			expectedMountCount: 1,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1123,6 +1146,14 @@ func TestInjectStorageAuthAnnotation(t *testing.T) {
 			expectAnnotation:   true,
 			expectedKey:        "security.agents.kruise.io/storage-auth",
 			expectedValue:      `[{"credentialProviderName":"provider-x"}]`,
+		},
+		{
+			name:             "storage-auth with kmsKeyId attribute is injected",
+			key:              "security.agents.kruise.io/storage-auth",
+			value:            `[{"credentialProviderName":"oss-rw","attributes":{"bucket-name":"my-bucket","kms-key-id":"cmk-12345"}}]`,
+			expectAnnotation: true,
+			expectedKey:      "security.agents.kruise.io/storage-auth",
+			expectedValue:    `[{"credentialProviderName":"oss-rw","attributes":{"bucket-name":"my-bucket","kms-key-id":"cmk-12345"}}]`,
 		},
 	}
 
